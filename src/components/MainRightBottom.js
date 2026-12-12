@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import api from '../lib/api';
 
 function MainRightBottom() {
   const [topSellers, setTopSellers] = useState([]);
@@ -10,7 +10,7 @@ function MainRightBottom() {
 
   const fetchTopSellers = async () => {
     try {
-      const response = await axios.get('http://localhost:5000/api/top-sellers');
+      const response = await api.get('/top-sellers');
       setTopSellers(response.data);
     } catch (error) {
       console.error('Error fetching top sellers:', error);
@@ -27,7 +27,7 @@ function MainRightBottom() {
       {topSellers.map((seller) => (
         <div className="topSeller" key={seller.id}>
           <div className="topSellerImg">
-            <img src={seller.imgSrc} alt={seller.seller_name} />
+            <img src={seller.imgSrc || 'https://via.placeholder.com/50'} alt={seller.seller_name} />
           </div>
           <p className="topSellerName">
             {seller.seller_name}

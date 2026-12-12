@@ -1,334 +1,141 @@
 import React, { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import './Payments.css';
+import { Link } from 'react-router-dom';
+import { BsCashCoin, BsCreditCard } from 'react-icons/bs';
+import api from '../lib/api';
+import { Badge, EmptyState, Stat } from '../components/ui';
+import { fmtPrice, fmtDateTime } from '../lib/format';
+import '../pages/pages.css';
 
-const CreditCardForm = ({ amount, onPaymentSuccess }) => {
-  const [formData, setFormData] = useState({
-    cardNumber: '',
-    cardName: '',
-    expiryDate: '',
-    cvv: ''
-  });
-  const [errors, setErrors] = useState({});
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
-  };
-
-  const validateForm = () => {
-    const newErrors = {};
-    if (!/^\d{16}$/.test(formData.cardNumber.replace(/\s/g, ''))) {
-      newErrors.cardNumber = 'Please enter a valid 16-digit card number';
-    }
-    if (!formData.cardName.trim()) {
-      newErrors.cardName = 'Cardholder name is required';
-    }
-    if (!/^(0[1-9]|1[0-2])\/([0-9]{2})$/.test(formData.expiryDate)) {
-      newErrors.expiryDate = 'Please use MM/YY format';
-    }
-    if (!/^\d{3,4}$/.test(formData.cvv)) {
-      newErrors.cvv = 'Please enter a valid CVV';
-    }
-    return newErrors;
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const formErrors = validateForm();
-    if (Object.keys(formErrors).length === 0) {
-      // Process payment here
-      onPaymentSuccess('Credit Card');
-    } else {
-      setErrors(formErrors);
-    }
-  };
-
-  return (
-    <form className="payment-form" onSubmit={handleSubmit}>
-      <div className="form-group">
-        <label>Card Number</label>
-        <input
-          type="text"
-          name="cardNumber"
-          value={formData.cardNumber}
-          onChange={handleChange}
-          placeholder="1234 5678 9012 3456"
-          maxLength="19"
-        />
-        {errors.cardNumber && <span className="error">{errors.cardNumber}</span>}
-      </div>
-      <div className="form-group">
-        <label>Cardholder Name</label>
-        <input
-          type="text"
-          name="cardName"
-          value={formData.cardName}
-          onChange={handleChange}
-          placeholder="John Doe"
-        />
-        {errors.cardName && <span className="error">{errors.cardName}</span>}
-      </div>
-      <div className="form-row">
-        <div className="form-group">
-          <label>Expiry Date</label>
-          <input
-            type="text"
-            name="expiryDate"
-            value={formData.expiryDate}
-            onChange={handleChange}
-            placeholder="MM/YY"
-            maxLength="5"
-          />
-          {errors.expiryDate && <span className="error">{errors.expiryDate}</span>}
-        </div>
-        <div className="form-group">
-          <label>CVV</label>
-          <input
-            type="password"
-            name="cvv"
-            value={formData.cvv}
-            onChange={handleChange}
-            placeholder="123"
-            maxLength="4"
-          />
-          {errors.cvv && <span className="error">{errors.cvv}</span>}
-        </div>
-      </div>
-      <button type="submit" className="pay-now-btn">
-        Pay ${amount}
-      </button>
-    </form>
-  );
+const ORDER_STATUS = {
+  awaiting_fulfillment: 'Awaiting fulfillment',
+  confirmed: 'Confirmed',
+  ready_for_collection: 'Ready for collection',
+  dispatched: 'Dispatched',
+  out_for_delivery: 'Out for delivery',
+  awaiting_buyer_confirmation: 'Awaiting confirmation',
+  completed: 'Completed',
+  disputed: 'Disputed',
+  cancelled: 'Cancelled',
+  expired: 'Expired',
+  cancellation_requested: 'Cancellation requested'
+};
+const ORDER_TONE = (s) => (s === 'completed' ? 'success' : ['disputed', 'cancelled', 'expired'].includes(s) ? 'error' : ['awaiting_fulfillment', 'cancellation_requested'].includes(s) ? 'gold' : 'live');
+const ORDER_PAY = {
+  pending: 'Cash pending', cash_received: 'Cash received', cash_under_review: 'Settlement pending',
+  refunded: 'Refunded', failed: 'Failed', cancelled: 'Cancelled'
 };
 
-const PayPalForm = ({ amount, onPaymentSuccess }) => {
-  const handlePayPalPayment = () => {
-    // In a real app, you would integrate with PayPal API here
-    onPaymentSuccess('PayPal');
-  };
-
-  return (
-    <div className="paypal-container">
-      <p>You will be redirected to PayPal to complete your payment of ${amount}.</p>
-      <button onClick={handlePayPalPayment} className="paypal-button">
-        <img src="https://www.paypalobjects.com/webstatic/en_US/i/buttons/PP_logo_h_100x26.png" alt="PayPal" />
-      </button>
-    </div>
-  );
-};
-
-const BankTransferForm = ({ amount, onPaymentSuccess }) => {
-  const [accountNumber, setAccountNumber] = useState('');
-  const [routingNumber, setRoutingNumber] = useState('');
-  const [accountName, setAccountName] = useState('');
-  const [errors, setErrors] = useState({});
-
-  const validateForm = () => {
-    const newErrors = {};
-    if (!/^\d{9,18}$/.test(accountNumber)) {
-      newErrors.accountNumber = 'Please enter a valid account number';
-    }
-    if (!/^\d{9}$/.test(routingNumber)) {
-      newErrors.routingNumber = 'Please enter a valid 9-digit routing number';
-    }
-    if (!accountName.trim()) {
-      newErrors.accountName = 'Account name is required';
-    }
-    return newErrors;
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const formErrors = validateForm();
-    if (Object.keys(formErrors).length === 0) {
-      // Process bank transfer
-      onPaymentSuccess('Bank Transfer');
-    } else {
-      setErrors(formErrors);
-    }
-  };
-
-  return (
-    <form className="payment-form" onSubmit={handleSubmit}>
-      <div className="form-group">
-        <label>Account Holder Name</label>
-        <input
-          type="text"
-          value={accountName}
-          onChange={(e) => setAccountName(e.target.value)}
-          placeholder="John Doe"
-        />
-        {errors.accountName && <span className="error">{errors.accountName}</span>}
-      </div>
-      <div className="form-group">
-        <label>Account Number</label>
-        <input
-          type="text"
-          value={accountNumber}
-          onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))}
-          placeholder="1234567890"
-        />
-        {errors.accountNumber && <span className="error">{errors.accountNumber}</span>}
-      </div>
-      <div className="form-group">
-        <label>Routing Number</label>
-        <input
-          type="text"
-          value={routingNumber}
-          onChange={(e) => setRoutingNumber(e.target.value.replace(/\D/g, ''))}
-          placeholder="123456789"
-          maxLength="9"
-        />
-        {errors.routingNumber && <span className="error">{errors.routingNumber}</span>}
-      </div>
-      <button type="submit" className="pay-now-btn">
-        Pay ${amount}
-      </button>
-    </form>
-  );
-};
-
-function Payments() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const { itemId, amount } = location.state || {};
+export default function Payments({ user }) {
+  const [payments, setPayments] = useState([]);
+  const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedMethod, setSelectedMethod] = useState(null);
-  const [paymentSuccess, setPaymentSuccess] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('');
-
-  const handlePaymentSuccess = (method) => {
-    setPaymentMethod(method);
-    setPaymentSuccess(true);
-    // In a real app, you would process the payment and update the order status
-  };
-
-  const renderPaymentForm = () => {
-    switch (selectedMethod) {
-      case 'card':
-        return <CreditCardForm amount={amount} onPaymentSuccess={handlePaymentSuccess} />;
-      case 'paypal':
-        return <PayPalForm amount={amount} onPaymentSuccess={handlePaymentSuccess} />;
-      case 'bank':
-        return <BankTransferForm amount={amount} onPaymentSuccess={handlePaymentSuccess} />;
-      default:
-        return null;
-    }
-  };
-
-  const renderPaymentMethodButtons = () => (
-    <div className="payment-options">
-      <button 
-        type="button" 
-        className={`payment-option ${selectedMethod === 'card' ? 'active' : ''}`}
-        onClick={() => setSelectedMethod('card')}
-      >
-        <i className="fas fa-credit-card"></i>
-        <span>Credit/Debit Card</span>
-      </button>
-      <button 
-        type="button" 
-        className={`payment-option ${selectedMethod === 'paypal' ? 'active' : ''}`}
-        onClick={() => setSelectedMethod('paypal')}
-      >
-        <i className="fab fa-paypal"></i>
-        <span>PayPal</span>
-      </button>
-      <button 
-        type="button" 
-        className={`payment-option ${selectedMethod === 'bank' ? 'active' : ''}`}
-        onClick={() => setSelectedMethod('bank')}
-      >
-        <i className="fas fa-university"></i>
-        <span>Bank Transfer</span>
-      </button>
-    </div>
-  );
 
   useEffect(() => {
-    // Check if we have the required data
-    if (!itemId || !amount) {
-      // Redirect back to list page if no data is available
-      navigate('/list');
-    } else {
-      setLoading(false);
-    }
-  }, [itemId, amount, navigate]);
+    if (!user) { setLoading(false); return; }
+    Promise.allSettled([
+      api.get(`/payments/payment-history/${user.id}`),
+      api.get('/orders/mine')
+    ]).then(([pRes, oRes]) => {
+      if (pRes.status === 'fulfilled') setPayments(pRes.value.data || []);
+      if (oRes.status === 'fulfilled') setOrders((oRes.value.data || []).filter((o) => o.buyerId === user.id));
+    }).finally(() => setLoading(false));
+  }, [user]);
 
-  if (loading) {
-    return <div>Loading payment details...</div>;
-  }
+  const totals = payments.reduce((acc, p) => {
+    if (p.status === 'succeeded' || p.status === 'paid' || p.status === 'completed') acc.paid += Number(p.amount) || 0;
+    if (p.status === 'pending' || p.status === 'processing') acc.pending += Number(p.amount) || 0;
+    return acc;
+  }, { paid: 0, pending: 0 });
 
-  if (paymentSuccess) {
-    return (
-      <div className="payments-page">
-        <div className="payments-container success">
-          <div className="payment-content">
-            <div className="success-icon">
-              <i className="fas fa-check-circle"></i>
-            </div>
-            <h1>Payment Successful!</h1>
-            <p>Your payment of <strong>${Math.ceil(amount)}</strong> via {paymentMethod} has been processed successfully.</p>
-            <p>Item ID: <strong>{itemId}</strong></p>
-            <button 
-              className="back-to-home"
-              onClick={() => navigate('/list')}
-            >
-              Back to Items
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const tone = (s) => (s === 'succeeded' || s === 'paid' || s === 'completed' ? 'success' : s === 'pending' || s === 'processing' ? 'warning' : s === 'failed' || s === 'refunded' ? 'error' : undefined);
 
   return (
-    <div className="payments-page">
-      <div className="payments-container">
-        <div className="payment-content">
-          <h1>Complete Your Payment</h1>
-          <div className="payment-details">
-            <h2>Order Summary</h2>
-            <p><strong>Item ID:</strong> {itemId}</p>
-            <p><strong>Amount to Pay:</strong> ${Math.ceil(amount)}</p>
-          
-            <div className="payment-methods">
-              <h3>Select Payment Method</h3>
-              {renderPaymentMethodButtons()}
-              {selectedMethod && (
-                <div className="payment-form-container">
-                  <h4>{
-                    selectedMethod === 'card' ? 'Credit/Debit Card' :
-                    selectedMethod === 'paypal' ? 'PayPal' : 'Bank Transfer'
-                  }</h4>
-                  {renderPaymentForm()}
+    <div className="bq-page">
+      <div className="bq-page__main">
+        <div className="bq-container">
+          <div className="bq-page-head">
+            <div className="bq-eyebrow">Payments</div>
+            <h1>Orders &amp; payment history</h1>
+            <p className="bq-lede">BidQuantum does not process payments — winners pay the seller directly in cash at collection or on delivery.</p>
+          </div>
+
+          {!loading && orders.length > 0 && (
+            <div className="bq-grid bq-grid--4" style={{ marginBottom: 36 }}>
+              <Stat label="Orders" value={orders.length} />
+              <Stat label="Cash due" value={fmtPrice(orders.filter((o) => !['completed', 'cancelled', 'expired'].includes(o.status)).reduce((s, o) => s + (Number(o.totalAmount) || 0), 0))} tone="warning" />
+              <Stat label="Completed" value={orders.filter((o) => o.status === 'completed').length} tone="success" />
+              <Stat label="Method" value="Cash" />
+            </div>
+          )}
+
+          {loading ? (
+            <div className="bq-skeleton" style={{ height: 300, borderRadius: 16 }} />
+          ) : orders.length === 0 && payments.length === 0 ? (
+            <EmptyState title="No orders yet" icon="◈">
+              Orders appear here after you win an auction and confirm a fulfillment method.
+            </EmptyState>
+          ) : (
+            <>
+              {orders.length > 0 && (
+                <div className="bq-table-wrap" style={{ marginBottom: 40 }}>
+                  <table className="bq-table">
+                    <thead>
+                      <tr><th>Order</th><th>Item</th><th>Total (cash)</th><th>Fulfillment</th><th>Payment</th><th>Status</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                      {orders.map((o) => (
+                        <tr key={o.id}>
+                          <td className="bq-mono" style={{ fontSize: '0.8rem' }}>{o.orderNumber}</td>
+                          <td><Link to={`/order/${o.id}`} className="bq-strong" style={{ fontWeight: 700, textDecoration: 'none' }}>{o.itemTitle || 'Order'}</Link></td>
+                          <td className="bq-mono bq-strong" style={{ fontWeight: 700 }}>{fmtPrice(o.totalAmount)}</td>
+                          <td style={{ fontSize: '0.82rem' }}>{o.fulfillmentMethod === 'pickup' ? 'Collection' : o.fulfillmentMethod === 'delivery' ? 'Delivery' : '—'}</td>
+                          <td><Badge tone={o.paymentStatus === 'cash_received' ? 'success' : o.paymentStatus === 'cash_under_review' ? 'warning' : 'info'}>{ORDER_PAY[o.paymentStatus] || o.paymentStatus}</Badge></td>
+                          <td><Badge tone={ORDER_TONE(o.status)}>{ORDER_STATUS[o.status] || o.status}</Badge></td>
+                          <td><Link to={`/order/${o.id}`} className="bq-btn bq-btn--ghost bq-btn--sm">View</Link></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-            </div>
 
-            <div className="payment-actions">
-              <button 
-                className="pay-now-btn"
-                onClick={() => {
-                  // Handle payment processing here
-                  alert('Payment processing would be implemented here');
-                }}
-              >
-                Pay Now
-              </button>
-              <button 
-                className="cancel-btn"
-                onClick={() => navigate('/list')}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
+              {payments.length > 0 && (
+                <section>
+                  <h3 style={{ marginBottom: 14 }}>Legacy payment records</h3>
+                  <p className="bq-hint" style={{ marginBottom: 16 }}>Historical records from the previous payment processor — kept for audit. New orders use cash only.</p>
+                  <div className="bq-table-wrap">
+                    <table className="bq-table">
+                      <thead>
+                        <tr><th>Item</th><th>Amount</th><th>Status</th><th>Type</th><th>Date</th></tr>
+                      </thead>
+                      <tbody>
+                        {payments.map((p) => (
+                          <tr key={p.id}>
+                            <td>
+                              {p.itemId
+                                ? <Link to={`/auction/${p.itemId}`} className="bq-strong" style={{ fontWeight: 700, textDecoration: 'none' }}>{p.itemTitle || 'Auction item'}</Link>
+                                : <span className="bq-strong">{p.itemTitle || 'Payment'}</span>}
+                            </td>
+                            <td className="bq-mono bq-strong" style={{ fontWeight: 700 }}>{fmtPrice(p.amount)} <span style={{ color: 'var(--bq-faint)', fontSize: '0.75rem' }}>{(p.currency || 'usd').toUpperCase()}</span></td>
+                            <td><Badge tone={tone(p.status)}>{p.status || 'unknown'}</Badge></td>
+                            <td style={{ fontSize: '0.82rem' }}>{p.paymentType || '—'}</td>
+                            <td style={{ fontSize: '0.82rem' }}>{fmtDateTime(p.createdAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          <p style={{ marginTop: 28, color: 'var(--bq-faint)', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <BsCashCoin /> Orders are settled in cash directly with the seller. BidQuantum never holds, processes or insures funds.
+            {payments.length > 0 && <span style={{ marginLeft: 12, display: 'inline-flex', alignItems: 'center', gap: 6 }}><BsCreditCard /> Legacy records above were processed by the previous payment provider.</span>}
+          </p>
         </div>
       </div>
     </div>
   );
 }
-
-export default Payments;

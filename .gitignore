@@ -29,6 +29,7 @@ yarn-error.log*
 /backend/*.db
 /backend/*.sqlite
 /backend/*.sqlite3
+/backend/database/
 
 # IDE
 .vscode/
@@ -39,3 +40,12 @@ yarn-error.log*
 # Windows
 Thumbs.db
 Desktop.ini
+
+# Frontend env (contains only public REACT_APP_* vars, but keep real values out of git)
+/.env
+/.env.production
+# Any env file anywhere in the repo — examples stay tracked.
+.env
+.env.*
+!.env.example
+!**/.env.example

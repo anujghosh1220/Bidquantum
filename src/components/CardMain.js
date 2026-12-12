@@ -1,5 +1,6 @@
 import React from 'react'
 import { Link } from 'react-router-dom';
+import api from '../lib/api';
 import { BsFillHeartFill, BsClock, BsTrophy } from "react-icons/bs";
 import { AiOutlineEye } from "react-icons/ai";
 import './CardMain.css';
@@ -17,17 +18,11 @@ function CardMain({imgSrc, title, hearts, id, onDelete, user, sellerName, curren
     e.preventDefault();
     if (window.confirm('Are you sure you want to delete this item?')) {
       try {
-        const response = await fetch(`http://localhost:5000/api/items/${id}`, {
-          method: 'DELETE'
-        });
-        
-        if (response.ok) {
-          onDelete(id);
-        } else {
-          console.error('Failed to delete item');
-        }
+        await api.delete(`/items/${id}`);
+        onDelete(id);
       } catch (error) {
         console.error('Error deleting item:', error);
+        alert(error.message || 'Failed to delete item');
       }
     }
   };

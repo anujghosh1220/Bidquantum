@@ -1,98 +1,68 @@
-const { runQuery, getQuery, allQuery } = require('../config/database');
+const { query } = require('../config/db');
+const { serializeBid } = require('../lib/serialize');
 
 class Bid {
-    static async create(bidData) {
-        const { itemId, userId, username, bidAmount } = bidData;
-        const sql = `
-            INSERT INTO bids (itemId, userId, username, bidAmount)
-            VALUES (?, ?, ?, ?)
-        `;
-        
-        try {
-            const result = await runQuery(sql, [itemId, userId, username, bidAmount]);
-            return result.id;
-        } catch (error) {
-            throw error;
-        }
-    }
+  static async findByItemId(itemId) {
+    const rows = await query(
+      `select * from public.bids
+       where item_id = $1
+       order by bid_amount desc, bid_time desc`,
+      [itemId]
+    );
+    return rows.map(serializeBid);
+  }
 
-    static async findByItemId(itemId) {
-        const sql = `
-            SELECT b.*, u.username as bidderUsername 
-            FROM bids b 
-            LEFT JOIN users u ON b.userId = u.id 
-            WHERE b.itemId = ? 
-            ORDER BY b.bidAmount DESC, b.bidTime DESC
-        `;
-        
-        try {
-            const bids = await allQuery(sql, [itemId]);
-            return bids;
-        } catch (error) {
-            throw error;
-        }
-    }
+  static async findByUserId(userId) {
+    const rows = await query(
+      `select b.*, i.title AS item_title, i.image_url AS item_image
+       from public.bids b
+       left join public.items i on i.id = b.item_id
+       where b.user_id = $1
+       order by b.bid_time desc`,
+      [userId]
+    );
+    return rows.map((b) => serializeBid({
+      ...b,
+      itemTitle: b.item_title || null,
+      itemImage: b.item_image || null
+    }));
+  }
 
-    static async findByUserId(userId) {
-        const sql = `
-            SELECT b.*, i.title as itemTitle, i.image as itemImage 
-            FROM bids b 
-            LEFT JOIN items i ON b.itemId = i.id 
-            WHERE b.userId = ? 
-            ORDER BY b.bidTime DESC
-        `;
-        
-        try {
-            const bids = await allQuery(sql, [userId]);
-            return bids;
-        } catch (error) {
-            throw error;
-        }
-    }
+  static async findHighestBid(itemId) {
+    const rows = await query(
+      `select * from public.bids
+       where item_id = $1
+       order by bid_amount desc, bid_time desc
+       limit 1`,
+      [itemId]
+    );
+    return rows[0] ? serializeBid(rows[0]) : null;
+  }
 
-    static async findHighestBid(itemId) {
-        const sql = `
-            SELECT * FROM bids 
-            WHERE itemId = ? 
-            ORDER BY bidAmount DESC, b.bidTime DESC 
-            LIMIT 1
-        `;
-        
-        try {
-            const bid = await getQuery(sql, [itemId]);
-            return bid || null;
-        } catch (error) {
-            throw error;
-        }
-    }
+  static async findAll() {
+    const rows = await query(
+      `select b.*, i.title AS item_title, coalesce(b.username, p.username, 'Anonymous') AS bidder_name
+       from public.bids b
+       left join public.items i on i.id = b.item_id
+       left join public.profiles p on p.id = b.user_id
+       order by b.bid_time desc`
+    );
+    return rows.map((b) => serializeBid({
+      ...b,
+      itemTitle: b.item_title || null,
+      username: b.bidder_name || 'Anonymous'
+    }));
+  }
 
-    static async findAll() {
-        const sql = `
-            SELECT b.*, i.title as itemTitle, u.username as bidderUsername 
-            FROM bids b 
-            LEFT JOIN items i ON b.itemId = i.id 
-            LEFT JOIN users u ON b.userId = u.id 
-            ORDER BY b.bidTime DESC
-        `;
-        
-        try {
-            const bids = await allQuery(sql);
-            return bids;
-        } catch (error) {
-            throw error;
-        }
-    }
-
-    static async delete(id) {
-        const sql = 'DELETE FROM bids WHERE id = ?';
-        
-        try {
-            const result = await runQuery(sql, [id]);
-            return result.changes > 0;
-        } catch (error) {
-            throw error;
-        }
-    }
+  // Atomic bid placement via the place_bid() Postgres function.
+  // Throws an Error whose message starts with the BID_ERROR_MAP prefix.
+  static async placeBid(itemId, userId, amount) {
+    const rows = await query(
+      `select public.place_bid($1::uuid, $2::uuid, $3::numeric) as result`,
+      [itemId, userId, amount]
+    );
+    return rows[0].result; // { bid, item }
+  }
 }
 
 module.exports = Bid;

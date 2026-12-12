@@ -1,0 +1,100 @@
+/* ==========================================================================
+   BIDQUANTUM — BRAND LOGO & ANIMATION SYSTEM
+   ========================================================================== */
+
+/* Inline logo artwork sizing (matches .bq-logo img rules) */
+.bq-logo__art {
+  height: var(--bq-logo-h, 36px);
+  width: auto;
+  max-width: 220px;
+  display: block;
+}
+.bq-logo--sm .bq-logo__art { --bq-logo-h: 30px; max-width: 160px; }
+.bq-logo--md .bq-logo__art { --bq-logo-h: 38px; }
+.bq-logo--lg .bq-logo__art { --bq-logo-h: 52px; max-width: 280px; }
+@media (max-width: 640px) { .bq-logo--md .bq-logo__art { --bq-logo-h: 32px; } }
+
+/* ---------- Full brand intro (homepage) ---------- */
+.bq-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(900px 500px at 50% 40%, rgba(199,243,107,0.06), transparent 60%), var(--bq-bg);
+  pointer-events: none;
+  animation: bqIntroOut .6s var(--bq-ease) 2.4s forwards;
+}
+.bq-intro__mark {
+  width: min(520px, 78vw);
+  height: auto;
+}
+.bq-intro__mark .bqmark-letter { opacity: 0; animation: bqLetterIn .7s var(--bq-ease) forwards; }
+.bq-intro__mark .bqmark-q {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bqQIn .8s var(--bq-ease) .55s forwards;
+}
+.bq-intro__mark .bqmark-orbit { opacity: 0; animation: bqFadeIn .9s var(--bq-ease) .7s forwards; }
+.bq-intro__mark .bqmark-swoosh { opacity: 0; animation: bqFadeIn .6s ease .9s forwards; }
+.bq-intro__mark .bqmark-sparkle {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bqSparkIn .7s var(--bq-ease) 1.35s forwards, bqTwinkle 2.6s ease-in-out 2.2s infinite;
+}
+.bq-intro__mark .bqmark-dot { opacity: 0; animation: bqFadeIn .5s ease 1.1s forwards; }
+@keyframes bqIntroOut { to { opacity: 0; visibility: hidden; } }
+@keyframes bqLetterIn { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes bqQIn { from { opacity: 0; transform: scale(.55); } to { opacity: 1; transform: scale(1); } }
+@keyframes bqFadeIn { to { opacity: 1; } }
+@keyframes bqSparkIn { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
+@keyframes bqTwinkle { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+
+/* ---------- Navbar restrained animation ---------- */
+.bq-logo--live .bqmark-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bqOrbitDrift 16s linear infinite;
+}
+.bq-logo--live:hover .bqmark-sparkle { animation: bqTwinkle 2.2s ease-in-out infinite; }
+.bq-logo--live:hover .bq-logo__art { transform: scale(1.03); }
+.bq-logo__art { transition: transform var(--bq-med); }
+@keyframes bqOrbitDrift { to { transform: rotate(360deg); } }
+
+/* ---------- Quantum loader (Q symbol) ---------- */
+.bq-quantum-loader {
+  width: 88px;
+  height: auto;
+  display: block;
+}
+.bq-quantum-loader .bqmark-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bqOrbitSpin 2.6s linear infinite;
+}
+.bq-quantum-loader .bqmark-q {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bqQLoadPulse 2.6s ease-in-out infinite;
+}
+.bq-quantum-loader .bqmark-sparkle { animation: bqTwinkle 1.8s ease-in-out infinite; }
+@keyframes bqOrbitSpin { to { transform: rotate(360deg); } }
+@keyframes bqQLoadPulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .bq-intro { animation: none; }
+  .bq-intro__mark .bqmark-letter,
+  .bq-intro__mark .bqmark-q,
+  .bq-intro__mark .bqmark-orbit,
+  .bq-intro__mark .bqmark-swoosh,
+  .bq-intro__mark .bqmark-sparkle,
+  .bq-intro__mark .bqmark-dot { opacity: 1 !important; transform: none !important; animation: none !important; }
+  .bq-logo--live .bqmark-orbit,
+  .bq-logo--live:hover .bqmark-sparkle,
+  .bq-quantum-loader .bqmark-orbit,
+  .bq-quantum-loader .bqmark-q,
+  .bq-quantum-loader .bqmark-sparkle { animation: none !important; }
+}

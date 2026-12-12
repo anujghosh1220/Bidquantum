@@ -62,8 +62,8 @@ function TopContainer({ user, onSignOut }) {
                         <div className="profile-info">
                             <div className="profile-avatar">
                                 {user.profilePicture ? (
-                                    <img 
-                                        src={`http://localhost:5000/${user.profilePicture}`} 
+                                    <img
+                                        src={user.profilePicture}
                                         alt="profile"
                                         className="avatar-image"
                                     />

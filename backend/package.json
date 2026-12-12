@@ -1,29 +1,34 @@
 {
   "name": "bidquantum-backend",
-  "version": "1.0.0",
-  "main": "server.js",
-  "description": "BidQuantum Backend API - Intelligent Predictive Bidding Platform",
+  "version": "3.0.0",
+  "main": "app.js",
+  "description": "BidQuantum Backend API - Express + Supabase PostgreSQL + Ably",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "start": "node server.js",
-    "populate": "node scripts/populateDummyData.js"
+    "dev": "node --watch server.js",
+    "worker": "node worker/auctionWorker.js",
+    "migrate": "node scripts/migrate.js",
+    "seed:images": "node scripts/fetch-demo-images.js",
+    "seed:demo": "node scripts/seed-demo.js",
+    "seed:demo:clean": "node scripts/seed-demo.js --cleanup"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "bcryptjs": "^3.0.3",
+    "@vercel/blob": "^0.27.0",
+    "ably": "^2.4.0",
+    "bcryptjs": "^2.4.3",
     "cors": "^2.8.6",
     "dotenv": "^16.6.1",
     "express": "^4.22.1",
-    "fs": "^0.0.1-security",
-    "jsonwebtoken": "^9.0.3",
-    "mongoose": "^8.9.5",
+    "jsonwebtoken": "^9.0.2",
     "multer": "^2.1.1",
-    "mysql2": "^3.20.0",
-    "path": "^0.12.7",
-    "sqlite3": "^6.0.1",
-    "stripe": "^21.0.1",
-    "ws": "^8.20.0"
+    "pg": "^8.13.1",
+    "stripe": "^21.0.1"
+  },
+  "devDependencies": {
+    "sqlite3": "^5.1.7"
   }
 }

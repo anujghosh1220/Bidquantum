@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import axios from 'axios';
+import api from '../lib/api';
 import './Admin.css';
 
-function AdminUpload() {
+function AdminUpload({ user }) {
   const [title, setTitle] = useState('');
   const [currentBid, setCurrentBid] = useState('');
   const [previousBid, setPreviousBid] = useState('');
@@ -32,7 +32,7 @@ function AdminUpload() {
     formData.append('image', image);
 
     try {
-      const response = await axios.post('http://localhost:5000/api/items/add', formData, {
+      const response = await api.post('/items/add', formData, {
         headers: {
           'Content-Type': 'multipart/form-data'
         }
@@ -58,7 +58,7 @@ function AdminUpload() {
 
   return (
     <div className="Admin">
-      <Menu />
+      <Menu user={user} />
       <div className="adminContainer">
         <div className="adminContent">
           <h1>Upload New Item</h1>

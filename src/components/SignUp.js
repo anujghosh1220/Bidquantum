@@ -1,146 +1,122 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import './SignUp.css';
-import axios from 'axios';
+import { Link, useNavigate } from 'react-router-dom';
+import { BsEye, BsEyeSlash } from 'react-icons/bs';
+import { setToken } from '../lib/auth';
+import api from '../lib/api';
+import Logo from './Brand';
+import '../pages/pages.css';
 
-function SignUp({ onSignUp }) {
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [username, setUsername] = useState('');
-    const [city, setCity] = useState('');
-    const [phone, setPhone] = useState('');
-    const [profilePicture, setProfilePicture] = useState(null);
-    const [previewUrl, setPreviewUrl] = useState(null);
-    const navigate = useNavigate();
+const AUTH_IMG = '/auction-images/abstract-oil-painting.jpg';
 
-    const handleImageChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setProfilePicture(file);
-            setPreviewUrl(URL.createObjectURL(file));
-        }
-    };
+export default function SignUp({ onSignUp }) {
+  const [form, setForm] = useState({ username: '', email: '', password: '', city: '', phone: '' });
+  const [profilePicture, setProfilePicture] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState(null);
+  const [showPw, setShowPw] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-        
-        try {
-            const formData = new FormData();
-            formData.append('username', username);
-            formData.append('email', email);
-            formData.append('password', password);
-            formData.append('city', city);
-            formData.append('phone', phone);
-            if (profilePicture) {
-                formData.append('profilePicture', profilePicture);
-            }
+  const set = (k) => (e) => setForm((p) => ({ ...p, [k]: e.target.value }));
 
-            const response = await axios.post('http://localhost:5000/api/signup', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            });
+  const handleImageChange = (e) => {
+    const file = e.target.files[0];
+    if (file) { setProfilePicture(file); setPreviewUrl(URL.createObjectURL(file)); }
+  };
 
-            if (response.data.success) {
-                onSignUp(response.data.user);
-                navigate('/');
-            } else {
-                alert('Signup failed: ' + response.data.error);
-            }
-        } catch (error) {
-            console.error('Signup error:', error);
-            alert('Error during signup: ' + (error.response?.data?.error || error.message));
-        }
-    };
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const { data } = await api.post('/auth/register', {
+        username: form.username,
+        email: form.email,
+        password: form.password,
+        city: form.city,
+        phone: form.phone
+      });
+      setToken(data.token);
+      let profile = data.user;
+      if (profilePicture) {
+        const fd = new FormData();
+        fd.append('profilePicture', profilePicture);
+        profile = (await api.post('/auth/profile-picture', fd, { headers: { 'Content-Type': 'multipart/form-data' } })).data;
+      }
+      onSignUp({ ...profile, id: profile.id, _id: profile.id });
+      navigate('/');
+    } catch (err) {
+      setError(err.message || 'Error during signup');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    return (
-        <div className="login-box">
-            <h1>Sign Up</h1>
-            <form onSubmit={handleSubmit}>
-                <div className="textbox">
-                    <input
-                        type="text"
-                        placeholder="Username"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        required
-                    />
-                </div>
-                <div className="textbox">
-                    <input
-                        type="password"
-                        placeholder="Password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        maxLength="8"
-                        pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{8,}"
-                        title="Password must contain at least one number and one upper case and one lowercase letter and 8 characters"
-                        required
-                    />
-                </div>
-                <div className="textbox">
-                    <input
-                        type="email"
-                        placeholder="Email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        pattern="[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+\.[a-z]{2,4}"
-                        title="Invalid Email"
-                        required
-                    />
-                </div>
-                <div className="textbox">
-                    <input
-                        type="text"
-                        placeholder="City"
-                        value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                        required
-                    />
-                </div>
-                <div className="textbox">
-                    <input
-                        type="text"
-                        placeholder="Phone"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        onKeyPress={(e) => {
-                            if (!/[0-9]/i.test(e.key)) {
-                                e.preventDefault();
-                            }
-                        }}
-                        maxLength="10"
-                        pattern="([0-9]){10,}"
-                        required
-                    />
-                </div>
-                <div className="textbox">
-                    <label>Profile Picture</label>
-                    <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleImageChange}
-                        required
-                    />
-                    {previewUrl && (
-                        <img 
-                            src={previewUrl} 
-                            alt="Profile preview" 
-                            style={{ width: '100px', height: '100px', objectFit: 'cover', marginTop: '10px' }}
-                        />
-                    )}
-                </div>
-                <center>
-                    <button className="glow-on-hover btn" type="submit">
-                        Sign Up
-                    </button>
-                </center>
-                <center>
-                    <a href="/signin">Already have an account?</a>
-                </center>
-            </form>
+  return (
+    <div className="bq-auth">
+      <div className="bq-auth__visual">
+        <img src={AUTH_IMG} alt="" />
+        <div className="bq-auth__quote">
+          Own the <em>exceptional</em>.
         </div>
-    );
+        <p style={{ marginTop: 18, color: 'var(--bq-muted)', maxWidth: '40ch', position: 'relative', zIndex: 1 }}>
+          Create your collector profile and start bidding on verified auctions.
+        </p>
+      </div>
+      <div className="bq-auth__side">
+        <div className="bq-auth__card">
+          <Logo size="lg" style={{ marginBottom: 40 }} />
+          <h1>Create account</h1>
+          <p className="bq-lede">Free to join. Verified badges unlock with ID verification.</p>
+          <form onSubmit={handleSubmit}>
+            <div className="bq-grid bq-grid--2" style={{ gap: '0 16px' }}>
+              <div className="bq-field">
+                <label className="bq-label" htmlFor="u">Username</label>
+                <input id="u" className="bq-input" value={form.username} onChange={set('username')} required />
+              </div>
+              <div className="bq-field">
+                <label className="bq-label" htmlFor="e">Email</label>
+                <input id="e" className="bq-input" type="email" value={form.email} onChange={set('email')} required autoComplete="email" />
+              </div>
+            </div>
+            <div className="bq-field">
+              <label className="bq-label" htmlFor="p">Password</label>
+              <div className="bq-pw">
+                <input id="p" className="bq-input" type={showPw ? 'text' : 'password'} value={form.password} onChange={set('password')}
+                  minLength={8} pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{8,}"
+                  title="At least 8 chars with upper, lower and a number" required autoComplete="new-password" />
+                <button type="button" onClick={() => setShowPw(!showPw)} aria-label="Toggle password visibility">
+                  {showPw ? <BsEyeSlash /> : <BsEye />}
+                </button>
+              </div>
+            </div>
+            <div className="bq-grid bq-grid--2" style={{ gap: '0 16px' }}>
+              <div className="bq-field">
+                <label className="bq-label" htmlFor="c">City</label>
+                <input id="c" className="bq-input" value={form.city} onChange={set('city')} required />
+              </div>
+              <div className="bq-field">
+                <label className="bq-label" htmlFor="ph">Phone</label>
+                <input id="ph" className="bq-input" value={form.phone} onChange={set('phone')} inputMode="numeric" maxLength={10} required />
+              </div>
+            </div>
+            <div className="bq-field">
+              <label className="bq-label" htmlFor="pp">Profile photo (optional)</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                {previewUrl && <img src={previewUrl} alt="" style={{ width: 56, height: 56, borderRadius: '50%', objectFit: 'cover' }} />}
+                <input id="pp" type="file" accept="image/*" onChange={handleImageChange} className="bq-input" style={{ padding: '10px' }} />
+              </div>
+            </div>
+            {error && <p className="bq-error-text" style={{ marginBottom: 14 }}>{error}</p>}
+            <button className="bq-btn bq-btn--primary bq-btn--lg bq-btn--block" type="submit" disabled={loading}>
+              {loading ? 'Creating account…' : 'Create account'}
+            </button>
+          </form>
+          <p className="bq-auth__foot">
+            Already have an account? <Link to="/signin">Sign in</Link>
+          </p>
+        </div>
+      </div>
+    </div>
+  );
 }
-
-export default SignUp;

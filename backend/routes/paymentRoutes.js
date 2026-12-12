@@ -1,43 +1,44 @@
 const express = require('express');
 const router = express.Router();
 const stripeService = require('../config/stripe');
-const { runQuery } = require('../config/database');
+const { query } = require('../config/db');
+const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { serializePayment } = require('../lib/serialize');
+const { markWinningBidPaid } = require('../lib/payments');
+const { recordTransaction, PAYMENT_EXTERNAL_ID, REFUND_EXTERNAL_ID } = require('../lib/ledger');
+const { transaction } = require('../config/db');
+const realtime = require('../lib/realtime');
 
-// Create payment intent for bidding
+// All payment endpoints require authentication.
+router.use(verifyToken);
+
+const badRequest = (res, message) => res.status(400).json({ message });
+
+// Create payment intent for an auction bid / purchase.
+// userId is ALWAYS taken from the verified token — never trust the body.
 router.post('/create-payment-intent', async (req, res) => {
   try {
-    const { amount, itemId, userId } = req.body;
+    const { amount, itemId, paymentType = 'auction_bid' } = req.body;
+    const userId = req.user.id;
 
-    if (!amount || !itemId || !userId) {
-      return res.status(400).json({ 
-        message: 'Amount, itemId, and userId are required' 
-      });
+    const amt = parseFloat(amount);
+    if (!amt || amt <= 0 || !itemId) {
+      return badRequest(res, 'Valid amount and itemId are required');
     }
 
-    // Verify user exists
-    const userCheck = await runQuery(
-      'SELECT id FROM users WHERE id = ?',
-      [userId]
-    );
+    const item = await query(`select id from public.items where id = $1 limit 1`, [itemId]);
+    if (!item.length) return res.status(404).json({ message: 'Item not found' });
 
-    if (userCheck.length === 0) {
-      return res.status(404).json({ message: 'User not found' });
-    }
+    const paymentIntent = await stripeService.createPaymentIntent(amt, itemId, userId, paymentType);
 
-    // Verify item exists
-    const itemCheck = await runQuery(
-      'SELECT id FROM items WHERE id = ?',
-      [itemId]
-    );
-
-    if (itemCheck.length === 0) {
-      return res.status(404).json({ message: 'Item not found' });
-    }
-
-    const paymentIntent = await stripeService.createPaymentIntent(
-      amount, 
-      itemId, 
-      userId
+    // Persist the pending payment (idempotent on payment_intent_id).
+    await query(
+      `insert into public.payments
+         (payment_intent_id, user_id, item_id, amount, currency, status, payment_type, metadata)
+       values ($1,$2,$3,$4,'usd','pending',$5,$6)
+       on conflict (payment_intent_id) do nothing`,
+      [paymentIntent.paymentIntentId, userId, itemId, amt, paymentType,
+       JSON.stringify({ source: 'create-payment-intent' })]
     );
 
     res.json(paymentIntent);
@@ -50,17 +51,19 @@ router.post('/create-payment-intent', async (req, res) => {
 // Create payment intent for listing fees
 router.post('/create-listing-payment', async (req, res) => {
   try {
-    const { amount, userId } = req.body;
+    const { amount } = req.body;
+    const userId = req.user.id;
+    const amt = parseFloat(amount);
+    if (!amt || amt <= 0) return badRequest(res, 'Valid amount is required');
 
-    if (!amount || !userId) {
-      return res.status(400).json({ 
-        message: 'Amount and userId are required' 
-      });
-    }
+    const paymentIntent = await stripeService.createListingPaymentIntent(amt, userId);
 
-    const paymentIntent = await stripeService.createListingPaymentIntent(
-      amount, 
-      userId
+    await query(
+      `insert into public.payments
+         (payment_intent_id, user_id, item_id, amount, currency, status, payment_type, metadata)
+       values ($1,$2,null,$3,'usd','pending','listing_fee',$4)
+       on conflict (payment_intent_id) do nothing`,
+      [paymentIntent.paymentIntentId, userId, amt, JSON.stringify({ source: 'create-listing-payment' })]
     );
 
     res.json(paymentIntent);
@@ -70,52 +73,117 @@ router.post('/create-listing-payment', async (req, res) => {
   }
 });
 
-// Confirm payment and update database
+// Confirm payment — verifies status server-side with Stripe before
+// marking anything paid. The frontend response alone is never trusted.
 router.post('/confirm-payment', async (req, res) => {
   try {
     const { paymentIntentId } = req.body;
+    if (!paymentIntentId) return badRequest(res, 'Payment intent ID is required');
 
-    if (!paymentIntentId) {
-      return res.status(400).json({ 
-        message: 'Payment intent ID is required' 
-      });
+    // Ensure the payment belongs to the caller (or caller is admin).
+    const rows = await query(
+      `select * from public.payments where payment_intent_id = $1 limit 1`,
+      [paymentIntentId]
+    );
+    const payment = rows[0];
+    if (payment && payment.user_id !== req.user.id && !req.user.isAdmin) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+
+    // Idempotent: an already-completed payment returns success without
+    // re-touching Stripe or bid rows.
+    if (payment && payment.status === 'completed') {
+      return res.json({ success: true, message: 'Payment already confirmed', data: { status: 'succeeded' } });
     }
 
     const result = await stripeService.confirmPayment(paymentIntentId);
 
     if (result.success) {
-      // Update payment status in database
-      await runQuery(
-        `UPDATE payments 
-         SET status = 'completed', 
-             processed_at = CURRENT_TIMESTAMP 
-         WHERE payment_intent_id = ?`,
-        [paymentIntentId]
-      );
-
-      // If it's an auction bid, update bid status
-      if (result.metadata.type === 'auction_bid') {
-        await runQuery(
-          `UPDATE bids 
-           SET payment_status = 'paid', 
-               payment_intent_id = ? 
-           WHERE item_id = ? AND user_id = ?`,
-          [paymentIntentId, result.metadata.itemId, result.metadata.userId]
+      // For auction payments, validate against the AUTHORITATIVE auction
+      // state before touching any rows: the item must be finalized
+      // ('sold'/'delivered'), the DB-recorded winner must be the payer,
+      // and both the stored and Stripe-confirmed amounts must equal the
+      // winning bid. Client metadata is never trusted for identity.
+      let auctionCheck = null;
+      if (result.metadata?.type === 'auction_bid' && payment?.item_id) {
+        const itemRows = await query(
+          `select status, winner_id, seller_id from public.items where id = $1 limit 1`,
+          [payment.item_id]
         );
+        const item = itemRows[0];
+        const winRows = await query(
+          `select id, user_id, bid_amount from public.bids
+           where item_id = $1
+           order by bid_amount desc, bid_time desc
+           limit 1`,
+          [payment.item_id]
+        );
+        const win = winRows[0];
+        const amountOk = (v) => win && Math.abs(Number(v) - Number(win.bid_amount)) < 0.01;
+
+        if (!item || !['sold', 'delivered'].includes(item.status)) {
+          return res.status(409).json({ message: 'Auction has not been finalized yet' });
+        }
+        if (!item.winner_id || item.winner_id !== payment.user_id) {
+          return res.status(403).json({ message: 'Only the finalized auction winner can confirm this payment' });
+        }
+        if (!win || win.user_id !== payment.user_id) {
+          return res.status(403).json({ message: 'Payer is not the winning bidder for this item' });
+        }
+        if (!amountOk(payment.amount) || (result.amount != null && !amountOk(result.amount))) {
+          return res.status(409).json({ message: 'Payment amount does not match the winning bid' });
+        }
+        auctionCheck = { itemId: payment.item_id, userId: payment.user_id, sellerId: item.seller_id };
       }
 
-      res.json({
-        success: true,
-        message: 'Payment confirmed successfully',
-        data: result
+      // Payment row + winning bid + ledger entry commit together.
+      await transaction(async (client) => {
+        const q = async (sql, params) => (await client.query(sql, params)).rows;
+        await q(
+          `update public.payments set status = 'completed', processed_at = now()
+           where payment_intent_id = $1 and status <> 'refunded'`,
+          [paymentIntentId]
+        );
+        if (auctionCheck) {
+          await markWinningBidPaid(q, paymentIntentId, auctionCheck.itemId, auctionCheck.userId);
+        }
+        if (payment) {
+          await recordTransaction(q, {
+            paymentIntentId,
+            userId: payment.user_id,
+            itemId: payment.item_id,
+            type: 'payment',
+            amount: payment.amount,
+            currency: payment.currency || 'usd',
+            externalId: PAYMENT_EXTERNAL_ID(paymentIntentId),
+            description: `Payment confirmed via API (${result.metadata?.type || payment.payment_type})`
+          });
+        }
       });
-    } else {
-      res.json({
-        success: false,
-        message: 'Payment not successful',
-        status: result.status
-      });
+
+      // Post-commit realtime notification. Only published when this call
+      // performed the pending/failed → completed transition (the early
+      // return above handles already-completed replays).
+      if (payment && payment.status !== 'completed' && payment.status !== 'refunded') {
+        realtime.publishPaymentCompleted({
+          userId: payment.user_id,
+          itemId: payment.item_id,
+          amount: payment.amount,
+          currency: payment.currency,
+          sellerId: auctionCheck?.sellerId || null
+        }).catch(() => {});
+      }
+
+      return res.json({ success: true, message: 'Payment confirmed successfully', data: result });
     }
+
+    await query(
+      `update public.payments set status = 'failed'
+       where payment_intent_id = $1 and status = 'pending'`,
+      [paymentIntentId]
+    );
+
+    res.json({ success: false, message: 'Payment not successful', status: result.status });
   } catch (error) {
     console.error('Payment confirmation error:', error);
     res.status(500).json({ message: 'Failed to confirm payment' });
@@ -125,27 +193,21 @@ router.post('/confirm-payment', async (req, res) => {
 // Create escrow hold for auction winner
 router.post('/create-escrow-hold', async (req, res) => {
   try {
+    if (!req.user.isAdmin) return res.status(403).json({ message: 'Admin access required' });
     const { amount, itemId, winnerId, sellerId } = req.body;
-
-    if (!amount || !itemId || !winnerId || !sellerId) {
-      return res.status(400).json({ 
-        message: 'Amount, itemId, winnerId, and sellerId are required' 
-      });
+    const amt = parseFloat(amount);
+    if (!amt || amt <= 0 || !itemId || !winnerId || !sellerId) {
+      return badRequest(res, 'Amount, itemId, winnerId, and sellerId are required');
     }
 
-    const escrowHold = await stripeService.createEscrowHold(
-      amount, 
-      itemId, 
-      winnerId, 
-      sellerId
-    );
+    const escrowHold = await stripeService.createEscrowHold(amt, itemId, winnerId, sellerId);
 
-    // Record escrow hold in database
-    await runQuery(
-      `INSERT INTO escrow_holds 
-       (payment_intent_id, item_id, winner_id, seller_id, amount, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'hold', CURRENT_TIMESTAMP)`,
-      [escrowHold.paymentIntentId, itemId, winnerId, sellerId, amount]
+    await query(
+      `insert into public.escrow_holds
+         (payment_intent_id, item_id, winner_id, seller_id, amount, status)
+       values ($1,$2,$3,$4,$5,'hold')
+       on conflict (payment_intent_id) do nothing`,
+      [escrowHold.paymentIntentId, itemId, winnerId, sellerId, amt]
     );
 
     res.json(escrowHold);
@@ -155,116 +217,91 @@ router.post('/create-escrow-hold', async (req, res) => {
   }
 });
 
-// Release escrow funds to seller
+// Release escrow funds to seller (admin only)
 router.post('/release-escrow-funds', async (req, res) => {
   try {
+    if (!req.user.isAdmin) return res.status(403).json({ message: 'Admin access required' });
     const { paymentIntentId } = req.body;
-
-    if (!paymentIntentId) {
-      return res.status(400).json({ 
-        message: 'Payment intent ID is required' 
-      });
-    }
+    if (!paymentIntentId) return badRequest(res, 'Payment intent ID is required');
 
     const result = await stripeService.releaseEscrowFunds(paymentIntentId);
-
-    if (result.success) {
-      // Update escrow status in database
-      await runQuery(
-        `UPDATE escrow_holds 
-         SET status = 'released', 
-             released_at = CURRENT_TIMESTAMP 
-         WHERE payment_intent_id = ?`,
-        [paymentIntentId]
-      );
-
-      res.json({
-        success: true,
-        message: 'Escrow funds released successfully',
-        data: result
-      });
-    } else {
-      res.status(400).json({
-        success: false,
-        message: 'Failed to release escrow funds'
-      });
+    if (!result.success) {
+      return res.status(400).json({ success: false, message: 'Failed to release escrow funds' });
     }
+
+    await query(
+      `update public.escrow_holds set status = 'released', released_at = now()
+       where payment_intent_id = $1`,
+      [paymentIntentId]
+    );
+
+    res.json({ success: true, message: 'Escrow funds released successfully', data: result });
   } catch (error) {
     console.error('Escrow release error:', error);
     res.status(500).json({ message: 'Failed to release escrow funds' });
   }
 });
 
-// Process refund
+// Process refund (admin only)
 router.post('/refund', async (req, res) => {
   try {
+    if (!req.user.isAdmin) return res.status(403).json({ message: 'Admin access required' });
     const { paymentIntentId, reason } = req.body;
+    if (!paymentIntentId) return badRequest(res, 'Payment intent ID is required');
 
-    if (!paymentIntentId) {
-      return res.status(400).json({ 
-        message: 'Payment intent ID is required' 
-      });
+    const refund = await stripeService.refundPayment(paymentIntentId, reason || 'requested_by_customer');
+    if (!refund.success) {
+      return res.status(400).json({ success: false, message: 'Failed to process refund' });
     }
 
-    const refund = await stripeService.refundPayment(
-      paymentIntentId, 
-      reason || 'requested_by_customer'
+    const paymentRows = await query(
+      `select user_id, item_id, amount, currency from public.payments
+       where payment_intent_id = $1 limit 1`,
+      [paymentIntentId]
+    );
+    const pay = paymentRows[0];
+
+    await query(
+      `update public.payments set status = 'refunded', refund_id = $2, refunded_at = now()
+       where payment_intent_id = $1 and status <> 'refunded'`,
+      [paymentIntentId, refund.refundId]
     );
 
-    if (refund.success) {
-      // Update payment status in database
-      await runQuery(
-        `UPDATE payments 
-         SET status = 'refunded', 
-             refund_id = ?, 
-             refunded_at = CURRENT_TIMESTAMP 
-         WHERE payment_intent_id = ?`,
-        [refund.refundId, paymentIntentId]
-      );
-
-      res.json({
-        success: true,
-        message: 'Refund processed successfully',
-        data: refund
-      });
-    } else {
-      res.status(400).json({
-        success: false,
-        message: 'Failed to process refund'
+    if (pay) {
+      await recordTransaction(query, {
+        paymentIntentId,
+        userId: pay.user_id,
+        itemId: pay.item_id,
+        type: 'refund',
+        amount: pay.amount,
+        currency: pay.currency || 'usd',
+        status: 'refunded',
+        externalId: REFUND_EXTERNAL_ID(refund.refundId, paymentIntentId),
+        description: `Refund ${refund.refundId} (${reason || 'requested_by_customer'})`
       });
     }
+
+    res.json({ success: true, message: 'Refund processed successfully', data: refund });
   } catch (error) {
     console.error('Refund processing error:', error);
     res.status(500).json({ message: 'Failed to process refund' });
   }
 });
 
-// Create seller connected account
+// Create seller connected account (self-service onboarding)
 router.post('/create-seller-account', async (req, res) => {
   try {
-    const { userId, email, businessInfo } = req.body;
+    const { email, businessInfo } = req.body;
+    const userId = req.user.id;
+    if (!email) return badRequest(res, 'Email is required');
 
-    if (!userId || !email) {
-      return res.status(400).json({ 
-        message: 'User ID and email are required' 
-      });
-    }
+    const account = await stripeService.createConnectedAccount({ email, ...businessInfo });
 
-    const account = await stripeService.createConnectedAccount({
-      email,
-      ...businessInfo
-    });
-
-    // Save account info to database
-    await runQuery(
-      `UPDATE users 
-       SET stripe_account_id = ?, 
-           seller_status = 'pending' 
-       WHERE id = ?`,
+    await query(
+      `update public.profiles set stripe_account_id = $1, seller_status = 'pending' where id = $2`,
       [account.accountId, userId]
     );
 
-    // Create onboarding link
     const accountLink = await stripeService.createAccountLink(account.accountId);
 
     res.json({
@@ -278,64 +315,28 @@ router.post('/create-seller-account', async (req, res) => {
   }
 });
 
-// Get payment history for user
+// Payment history — own payments, or any for admin
 router.get('/payment-history/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
+    if (userId !== req.user.id && !req.user.isAdmin) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
 
-    const payments = await runQuery(
-      `SELECT p.*, i.title as item_title, u.username as seller_name
-       FROM payments p
-       LEFT JOIN items i ON p.item_id = i.id
-       LEFT JOIN users u ON i.user_id = u.id
-       WHERE p.user_id = ?
-       ORDER BY p.created_at DESC`,
+    const rows = await query(
+      `select p.*, i.title AS item_title
+       from public.payments p
+       left join public.items i on i.id = p.item_id
+       where p.user_id = $1
+       order by p.created_at desc`,
       [userId]
     );
 
-    res.json(payments);
+    res.json(rows.map((p) => serializePayment({ ...p, seller_name: null })));
   } catch (error) {
     console.error('Payment history retrieval error:', error);
     res.status(500).json({ message: 'Failed to retrieve payment history' });
   }
-});
-
-// Webhook handler for Stripe events
-router.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-  const sig = req.headers['stripe-signature'];
-  let event;
-
-  try {
-    event = stripe.stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
-  } catch (err) {
-    console.log(`Webhook signature verification failed.`, err.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
-  }
-
-  // Handle the event
-  switch (event.type) {
-    case 'payment_intent.succeeded':
-      const paymentIntent = event.data.object;
-      console.log('PaymentIntent was successful!');
-      // Update database, send notifications, etc.
-      break;
-    
-    case 'payment_intent.payment_failed':
-      console.log('PaymentIntent failed!');
-      // Handle failed payment
-      break;
-    
-    case 'account.updated':
-      const account = event.data.object;
-      console.log('Account updated:', account.id);
-      // Update seller status in database
-      break;
-    
-    default:
-      console.log(`Unhandled event type ${event.type}`);
-  }
-
-  res.json({ received: true });
 });
 
 module.exports = router;

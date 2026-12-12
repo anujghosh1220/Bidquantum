@@ -1,15 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import './MContainer.css';
-import { Link } from 'react-router-dom'; // Import Link for navigation
-import axios from 'axios';
-
-import Banner from '../images/background2.jpg';
-import Card1 from '../images/Card1.jpg';
-import Card2 from '../images/Card2.jpg';
-import Card3 from '../images/Card3.jpg';
-import Card4 from '../images/Card4.jpg';
-import Card5 from '../images/Card5.jpg';
-import Card6 from '../images/Card6.jpg';
+import { Link } from 'react-router-dom';
+import api from '../lib/api';
 import CardMain from './CardMain';
 import MainRightTop from './MainRightTop';
 import MainRightBottom from './MainRightBottom';
@@ -27,7 +19,7 @@ function MContainer({ user }) {
 
   const fetchItems = async () => {
     try {
-      const response = await axios.get('http://localhost:5000/api/items');
+      const response = await api.get('/items');
       setItems(response.data);
     } catch (error) {
       console.error('Error fetching items:', error);
@@ -36,7 +28,7 @@ function MContainer({ user }) {
 
   const fetchUserPredictions = async () => {
     try {
-      const response = await axios.get(`http://localhost:5000/api/analytics/predictions/${user.id}`);
+      const response = await api.get(`/analytics/predictions/${user.id}`);
       setUserPredictions(response.data);
     } catch (error) {
       console.error('Error fetching user predictions:', error);
@@ -46,7 +38,7 @@ function MContainer({ user }) {
   const handleDelete = async (id) => {
     if (window.confirm('Are you sure you want to delete this item?')) {
       try {
-        await axios.delete(`http://localhost:5000/api/items/${id}`);
+        await api.delete(`/items/${id}`);
         setItems(prevItems => prevItems.filter(item => item.id !== id));
       } catch (error) {
         console.error('Error deleting item:', error);

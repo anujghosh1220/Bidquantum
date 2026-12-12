@@ -1,62 +1,37 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-const { runQuery } = require('../config/database');
+const { query, transaction } = require('../config/db');
+const { verifyToken, requireAdmin, requireSelfOrAdmin } = require('../middleware/auth');
+const { BUCKETS, validateFile, objectName, uploadBuffer } = require('../lib/storage');
 
-// Configure multer for document uploads
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const uploadDir = path.join(__dirname, '../uploads/verification');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, `verification-${req.body.userId || 'unknown'}-${uniqueSuffix}${path.extname(file.originalname)}`);
-  }
+const docUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }
 });
 
-const upload = multer({
-  storage: storage,
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit
-  },
-  fileFilter: (req, file, cb) => {
-    const allowedTypes = /jpeg|jpg|png|gif|pdf/;
-    const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-    const mimetype = allowedTypes.test(file.mimetype);
+const canAccessUser = requireSelfOrAdmin('userId');
 
-    if (mimetype && extname) {
-      return cb(null, true);
-    } else {
-      cb(new Error('Only JPEG, PNG, GIF, and PDF files are allowed'));
-    }
-  }
-});
+// All verification endpoints require authentication.
+router.use(verifyToken);
 
-// Get user verification status
-router.get('/users/:userId/verification-status', async (req, res) => {
+// GET /api/users/:userId/verification-status
+router.get('/users/:userId/verification-status', canAccessUser, async (req, res) => {
   try {
-    const { userId } = req.params;
-
-    const verification = await runQuery(
-      'SELECT status, submitted_at, reviewed_at, rejection_reason FROM user_verification WHERE user_id = ?',
-      [userId]
+    const rows = await query(
+      `select status, submitted_at, reviewed_at, rejection_reason
+       from public.user_verification
+       where user_id = $1
+       order by submitted_at desc limit 1`,
+      [req.params.userId]
     );
-
-    if (verification.length === 0) {
-      return res.json({ status: 'none' });
-    }
-
+    const data = rows[0];
+    if (!data) return res.json({ status: 'none' });
     res.json({
-      status: verification[0].status,
-      submittedAt: verification[0].submitted_at,
-      reviewedAt: verification[0].reviewed_at,
-      rejectionReason: verification[0].rejection_reason
+      status: data.status,
+      submittedAt: data.submitted_at,
+      reviewedAt: data.reviewed_at,
+      rejectionReason: data.rejection_reason
     });
   } catch (error) {
     console.error('Error fetching verification status:', error);
@@ -64,255 +39,299 @@ router.get('/users/:userId/verification-status', async (req, res) => {
   }
 });
 
-// Submit verification application
-router.post('/users/:userId/verify', upload.array('documents', 5), async (req, res) => {
+// GET /api/users/:userId/verification-details
+router.get('/users/:userId/verification-details', canAccessUser, async (req, res) => {
+  try {
+    const rows = await query(
+      `select * from public.user_verification
+       where user_id = $1 order by submitted_at desc limit 1`,
+      [req.params.userId]
+    );
+    if (!rows[0]) return res.json({ message: 'No verification found' });
+    res.json(rows[0]);
+  } catch (error) {
+    console.error('Error fetching verification details:', error);
+    res.status(500).json({ message: 'Failed to fetch verification details' });
+  }
+});
+
+// POST /api/users/:userId/verify — multipart with up to 5 documents
+router.post('/users/:userId/verify', canAccessUser, docUpload.array('documents', 5), async (req, res) => {
   try {
     const { userId } = req.params;
     const {
-      fullName,
-      dateOfBirth,
-      address,
-      city,
-      state,
-      zipCode,
-      country,
-      idType,
-      idNumber,
-      phoneNumber
+      fullName, dateOfBirth, address, city, state, zipCode, country,
+      idType, idNumber, phoneNumber
     } = req.body;
 
-    // Validate required fields
     if (!fullName || !dateOfBirth || !address || !city || !state || !zipCode || !country || !idType || !idNumber || !phoneNumber) {
       return res.status(400).json({ message: 'All required fields must be provided' });
     }
 
-    // Check if user already has a pending verification
-    const existingVerification = await runQuery(
-      'SELECT status FROM user_verification WHERE user_id = ? AND status IN (?, ?)',
-      [userId, 'pending', 'verified']
+    const existing = await query(
+      `select id from public.user_verification
+       where user_id = $1 and status in ('pending','approved') limit 1`,
+      [userId]
     );
+    if (existing.length) {
+      return res.status(400).json({ message: 'You already have a verification application in progress or verified' });
+    }
 
-    if (existingVerification.length > 0) {
-      return res.status(400).json({ 
-        message: 'You already have a verification application in progress or verified' 
+    // Upload documents to PRIVATE object storage.
+    // Also accepts pre-uploaded object paths via body.documents (JSON flow).
+    const docPaths = [];
+    const docRecords = [];
+    for (const file of req.files || []) {
+      const check = validateFile(file, { imagesOnly: false });
+      if (!check.ok) {
+        return res.status(400).json({ message: `${file.originalname}: ${check.error}` });
+      }
+      const name = `${userId}/${objectName('doc', file.originalname, file.mimetype)}`;
+      await uploadBuffer(BUCKETS.VERIFICATION_DOCS, name, file.buffer, file.mimetype, { public: false });
+      docPaths.push(name);
+      docRecords.push({
+        user_id: userId,
+        filename: name.split('/').pop(),
+        original_name: file.originalname,
+        file_path: name,
+        file_size: file.size,
+        mime_type: file.mimetype
       });
     }
 
-    // Save verification documents
-    const documentPaths = req.files ? req.files.map(file => `/uploads/verification/${file.filename}`) : [];
+    const providedDocs = Array.isArray(req.body.documents) ? req.body.documents : [];
+    for (const doc of providedDocs) {
+      const p = doc.path || doc.url;
+      if (typeof p === 'string' && p.startsWith(`${userId}/`)) {
+        docPaths.push(p);
+        docRecords.push({
+          user_id: userId,
+          filename: p.split('/').pop(),
+          original_name: doc.name || p.split('/').pop(),
+          file_path: p,
+          file_size: doc.size || null,
+          mime_type: doc.type || null
+        });
+      }
+    }
 
-    // Insert verification record
-    await runQuery(`
-      INSERT INTO user_verification 
-      (user_id, full_name, date_of_birth, address, city, state, zip_code, country, 
-       id_type, id_number, phone_number, documents, status, submitted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    `, [
-      userId, fullName, dateOfBirth, address, city, state, zipCode, country,
-      idType, idNumber, phoneNumber, JSON.stringify(documentPaths), 'pending'
-    ]);
+    const verification = await transaction(async (client) => {
+      const v = await client.query(
+        `insert into public.user_verification
+           (user_id, full_name, date_of_birth, address, city, state, zip_code,
+            country, id_type, id_number, phone_number, documents, status)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending')
+         returning *`,
+        [userId, fullName, dateOfBirth, address, city, state, zipCode,
+         country, idType, idNumber, phoneNumber, JSON.stringify(docPaths)]
+      );
+      const row = v.rows[0];
 
-    // Update user's verification status in users table
-    await runQuery(
-      'UPDATE users SET verification_status = ? WHERE id = ?',
-      ['pending', userId]
-    );
+      for (const d of docRecords) {
+        await client.query(
+          `insert into public.verification_documents
+             (verification_id, user_id, filename, original_name, file_path, file_size, mime_type)
+           values ($1,$2,$3,$4,$5,$6,$7)`,
+          [row.id, d.user_id, d.filename, d.original_name, d.file_path, d.file_size, d.mime_type]
+        );
+      }
 
-    res.json({
-      success: true,
-      message: 'Verification submitted successfully',
-      status: 'pending'
+      await client.query(
+        `update public.profiles set verification_status = 'pending' where id = $1`,
+        [userId]
+      );
+      await client.query(
+        `insert into public.verification_logs
+           (verification_id, user_id, action, description, performed_by)
+         values ($1,$2,'submitted','Verification application submitted',$2)`,
+        [row.id, userId]
+      );
+      return row;
     });
 
+    res.json({ success: true, message: 'Verification submitted successfully', status: 'pending' });
   } catch (error) {
     console.error('Error submitting verification:', error);
     res.status(500).json({ message: 'Failed to submit verification' });
   }
 });
 
-// Upload verification document (separate endpoint for drag-and-drop)
-router.post('/upload/verification-document', upload.single('document'), async (req, res) => {
+// POST /api/upload/verification-document — single doc upload (drag & drop)
+router.post('/upload/verification-document', docUpload.single('document'), async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
-    }
+    if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
+    const check = validateFile(req.file, { imagesOnly: false });
+    if (!check.ok) return res.status(400).json({ message: check.error });
 
-    const documentUrl = `/uploads/verification/${req.file.filename}`;
-    
+    const name = `${req.user.id}/${objectName('doc', req.file.originalname, req.file.mimetype)}`;
+    await uploadBuffer(BUCKETS.VERIFICATION_DOCS, name, req.file.buffer, req.file.mimetype, { public: false });
+
     res.json({
       success: true,
-      url: documentUrl,
-      filename: req.file.filename,
+      // Return the object path, NOT a public URL — docs are private.
+      url: name,
+      path: name,
+      filename: name.split('/').pop(),
       originalName: req.file.originalname,
       size: req.file.size
     });
-
   } catch (error) {
     console.error('Error uploading document:', error);
     res.status(500).json({ message: 'Failed to upload document' });
   }
 });
 
-// Admin: Get all pending verifications
-router.get('/admin/verifications/pending', async (req, res) => {
+// GET /api/verification-documents/:id/url — returns the authenticated
+// download URL (owner or admin). Served via GET /api/files/...
+router.get('/verification-documents/:id/url', async (req, res) => {
   try {
-    const pendingVerifications = await runQuery(`
-      SELECT uv.*, u.username, u.email
-      FROM user_verification uv
-      JOIN users u ON uv.user_id = u.id
-      WHERE uv.status = 'pending'
-      ORDER BY uv.submitted_at ASC
-    `);
+    const rows = await query(
+      `select * from public.verification_documents where id = $1 limit 1`,
+      [req.params.id]
+    );
+    const doc = rows[0];
+    if (!doc) return res.status(404).json({ message: 'Document not found' });
+    if (doc.user_id !== req.user.id && !req.user.isAdmin) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    res.json({ url: `/api/files/verification-documents/${doc.file_path}`, expiresIn: 300 });
+  } catch (error) {
+    console.error('Error resolving document URL:', error);
+    res.status(500).json({ message: 'Failed to create document URL' });
+  }
+});
 
-    res.json(pendingVerifications);
+// ---------------- Admin endpoints (admin only) ----------------
+
+router.get('/admin/verifications/pending', requireAdmin, async (req, res) => {
+  try {
+    const rows = await query(
+      `select v.*, p.username, p.email
+       from public.user_verification v
+       left join public.profiles p on p.id = v.user_id
+       where v.status = 'pending'
+       order by v.submitted_at asc`
+    );
+    res.json(rows);
   } catch (error) {
     console.error('Error fetching pending verifications:', error);
     res.status(500).json({ message: 'Failed to fetch pending verifications' });
   }
 });
 
-// Admin: Approve verification
-router.post('/admin/verifications/:verificationId/approve', async (req, res) => {
+router.get('/admin/verifications/:verificationId', requireAdmin, async (req, res) => {
   try {
-    const { verificationId } = req.params;
+    const vrows = await query(
+      `select v.*, p.username, p.email, p.created_at AS user_created_at
+       from public.user_verification v
+       left join public.profiles p on p.id = v.user_id
+       where v.id = $1 limit 1`,
+      [req.params.verificationId]
+    );
+    const verification = vrows[0];
+    if (!verification) return res.status(404).json({ message: 'Verification not found' });
+
+    const docs = await query(
+      `select * from public.verification_documents where verification_id = $1`,
+      [verification.id]
+    );
+
+    res.json({ ...verification, documentRecords: docs });
+  } catch (error) {
+    console.error('Error fetching verification details:', error);
+    res.status(500).json({ message: 'Failed to fetch verification details' });
+  }
+});
+
+router.post('/admin/verifications/:verificationId/approve', requireAdmin, async (req, res) => {
+  try {
     const { adminNote } = req.body;
-
-    // Get verification details
-    const verification = await runQuery(
-      'SELECT user_id FROM user_verification WHERE id = ?',
-      [verificationId]
+    const rows = await query(
+      `select user_id from public.user_verification where id = $1 limit 1`,
+      [req.params.verificationId]
     );
+    const verification = rows[0];
+    if (!verification) return res.status(404).json({ message: 'Verification not found' });
 
-    if (verification.length === 0) {
-      return res.status(404).json({ message: 'Verification not found' });
-    }
-
-    // Update verification status
-    await runQuery(`
-      UPDATE user_verification 
-      SET status = 'approved', reviewed_at = CURRENT_TIMESTAMP, admin_note = ?
-      WHERE id = ?
-    `, [adminNote || '', verificationId]);
-
-    // Update user's verification status
-    await runQuery(
-      'UPDATE users SET verification_status = ?, verified_at = CURRENT_TIMESTAMP WHERE id = ?',
-      ['verified', verification[0].user_id]
-    );
-
-    res.json({
-      success: true,
-      message: 'Verification approved successfully'
+    await transaction(async (client) => {
+      await client.query(
+        `update public.user_verification
+         set status = 'approved', reviewed_at = now(), admin_note = $2
+         where id = $1`,
+        [req.params.verificationId, adminNote || '']
+      );
+      await client.query(
+        `update public.profiles set verification_status = 'verified', verified_at = now()
+         where id = $1`,
+        [verification.user_id]
+      );
+      await client.query(
+        `insert into public.verification_logs
+           (verification_id, user_id, action, description, performed_by)
+         values ($1,$2,'approved',$3,$4)`,
+        [req.params.verificationId, verification.user_id,
+         adminNote || 'Verification approved', req.user.id]
+      );
     });
 
+    res.json({ success: true, message: 'Verification approved successfully' });
   } catch (error) {
     console.error('Error approving verification:', error);
     res.status(500).json({ message: 'Failed to approve verification' });
   }
 });
 
-// Admin: Reject verification
-router.post('/admin/verifications/:verificationId/reject', async (req, res) => {
+router.post('/admin/verifications/:verificationId/reject', requireAdmin, async (req, res) => {
   try {
-    const { verificationId } = req.params;
     const { rejectionReason } = req.body;
+    if (!rejectionReason) return res.status(400).json({ message: 'Rejection reason is required' });
 
-    if (!rejectionReason) {
-      return res.status(400).json({ message: 'Rejection reason is required' });
-    }
-
-    // Get verification details
-    const verification = await runQuery(
-      'SELECT user_id FROM user_verification WHERE id = ?',
-      [verificationId]
+    const rows = await query(
+      `select user_id from public.user_verification where id = $1 limit 1`,
+      [req.params.verificationId]
     );
+    const verification = rows[0];
+    if (!verification) return res.status(404).json({ message: 'Verification not found' });
 
-    if (verification.length === 0) {
-      return res.status(404).json({ message: 'Verification not found' });
-    }
-
-    // Update verification status
-    await runQuery(`
-      UPDATE user_verification 
-      SET status = 'rejected', reviewed_at = CURRENT_TIMESTAMP, rejection_reason = ?
-      WHERE id = ?
-    `, [rejectionReason, verificationId]);
-
-    // Update user's verification status
-    await runQuery(
-      'UPDATE users SET verification_status = ? WHERE id = ?',
-      ['rejected', verification[0].user_id]
-    );
-
-    res.json({
-      success: true,
-      message: 'Verification rejected successfully'
+    await transaction(async (client) => {
+      await client.query(
+        `update public.user_verification
+         set status = 'rejected', reviewed_at = now(), rejection_reason = $2
+         where id = $1`,
+        [req.params.verificationId, rejectionReason]
+      );
+      await client.query(
+        `update public.profiles set verification_status = 'rejected' where id = $1`,
+        [verification.user_id]
+      );
+      await client.query(
+        `insert into public.verification_logs
+           (verification_id, user_id, action, description, performed_by)
+         values ($1,$2,'rejected',$3,$4)`,
+        [req.params.verificationId, verification.user_id, rejectionReason, req.user.id]
+      );
     });
 
+    res.json({ success: true, message: 'Verification rejected successfully' });
   } catch (error) {
     console.error('Error rejecting verification:', error);
     res.status(500).json({ message: 'Failed to reject verification' });
   }
 });
 
-// Get verification details for admin
-router.get('/admin/verifications/:verificationId', async (req, res) => {
+router.get('/admin/verification-stats', requireAdmin, async (req, res) => {
   try {
-    const { verificationId } = req.params;
-
-    const verification = await runQuery(`
-      SELECT uv.*, u.username, u.email, u.created_at as user_created_at
-      FROM user_verification uv
-      JOIN users u ON uv.user_id = u.id
-      WHERE uv.id = ?
-    `, [verificationId]);
-
-    if (verification.length === 0) {
-      return res.status(404).json({ message: 'Verification not found' });
-    }
-
-    res.json(verification[0]);
-  } catch (error) {
-    console.error('Error fetching verification details:', error);
-    res.status(500).json({ message: 'Failed to fetch verification details' });
-  }
-});
-
-// User: Get own verification details
-router.get('/users/:userId/verification-details', async (req, res) => {
-  try {
-    const { userId } = req.params;
-
-    const verification = await runQuery(
-      'SELECT * FROM user_verification WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 1',
-      [userId]
+    const rows = await query(
+      `select status, submitted_at from public.user_verification`
     );
-
-    if (verification.length === 0) {
-      return res.json({ message: 'No verification found' });
-    }
-
-    res.json(verification[0]);
-  } catch (error) {
-    console.error('Error fetching verification details:', error);
-    res.status(500).json({ message: 'Failed to fetch verification details' });
-  }
-});
-
-// Get verification statistics for admin
-router.get('/admin/verification-stats', async (req, res) => {
-  try {
-    const stats = await runQuery(`
-      SELECT 
-        COUNT(*) as total,
-        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending,
-        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) as approved,
-        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected,
-        SUM(CASE WHEN submitted_at >= date('now', '-7 days') THEN 1 ELSE 0 END) as this_week
-      FROM user_verification
-    `);
-
-    res.json(stats[0]);
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    res.json({
+      total: rows.length,
+      pending: rows.filter((v) => v.status === 'pending').length,
+      approved: rows.filter((v) => v.status === 'approved').length,
+      rejected: rows.filter((v) => v.status === 'rejected').length,
+      this_week: rows.filter((v) => new Date(v.submitted_at).getTime() >= weekAgo).length
+    });
   } catch (error) {
     console.error('Error fetching verification stats:', error);
     res.status(500).json({ message: 'Failed to fetch verification stats' });

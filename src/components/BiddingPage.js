@@ -4,7 +4,8 @@ import Menu from './Menu';
 import TopContainer from './TopContainer';
 import BidRecommendation from './BidRecommendation';
 import { BsFillHeartFill } from "react-icons/bs";
-import axios from 'axios';
+import api from '../lib/api';
+import { onMarketplaceEvent, onRealtimeReconnect } from '../lib/realtime';
 import './BiddingPage.css';
 
 function BiddingCard({ item, onBid, user }) {
@@ -97,12 +98,10 @@ function BiddingCard({ item, onBid, user }) {
         itemTitle: item.title
       });
 
-      const response = await axios.post(`http://localhost:5000/api/items/${item.id}/bids`, {
-        bidAmount: bidAmountNum,
-        userId: userId,
-        username: user?.username || 'Unknown',
-        itemName: item.title,
-        itemTitle: item.title
+      // The server derives userId/username from the verified JWT —
+      // the client only sends the bid amount.
+      const response = await api.post(`/items/${item.id}/bids`, {
+        bidAmount: bidAmountNum
       });
       
       console.log('Bid response:', response.data);
@@ -113,7 +112,7 @@ function BiddingCard({ item, onBid, user }) {
       
       // Call parent component's onBid method if provided
       if (onBid) {
-        onBid(response.data);
+        onBid(item.id, response.data?.bid?.bidAmount ?? bidAmountNum, response.data?.bid?.username ?? user?.username);
       }
 
       // Optional: Show success message
@@ -121,30 +120,11 @@ function BiddingCard({ item, onBid, user }) {
     } catch (error) {
       console.error('Bid submission error:', error);
       
-      // Enhanced error handling
-      if (error.response) {
-        // The request was made and the server responded with a status code
-        // that falls out of the range of 2xx
-        console.error('Response data:', error.response.data);
-        console.error('Response status:', error.response.status);
-        console.error('Response headers:', error.response.headers);
-        
-        // Provide more detailed error message
-        if (error.response.status === 401) {
-          setBidError('Authentication failed. Please log in again.');
-        } else if (error.response.data && error.response.data.message) {
-          setBidError(`Error: ${error.response.data.message}`);
-        } else {
-          setBidError(`Error: ${error.response.status} - ${error.response.statusText}`);
-        }
-      } else if (error.request) {
-        // The request was made but no response was received
-        console.error('No response received:', error.request);
-        setBidError('No response from server. Please try again.');
+      // api client normalizes errors to { status, code, message, data }
+      if (error.status === 401) {
+        setBidError('Authentication failed. Please log in again.');
       } else {
-        // Something happened in setting up the request that triggered an Error
-        console.error('Error setting up request:', error.message);
-        setBidError(`Error: ${error.message}`);
+        setBidError(`Error: ${error.message || 'Bid failed'}`);
       }
     }
   };
@@ -226,6 +206,7 @@ function BiddingCard({ item, onBid, user }) {
 function BiddingPage({ user, onSignOut = () => {} }) {
   const [items, setItems] = useState([]);
   const [bidHistory, setBidHistory] = useState({});
+  const fetchItemsRef = React.useRef(null);
 
   // Log user object when component mounts or user changes
   useEffect(() => {
@@ -239,10 +220,23 @@ function BiddingPage({ user, onSignOut = () => {} }) {
     }
   }, [user]);
 
+  const refreshItem = async (itemId) => {
+    try {
+      const [itemRes, bidsRes] = await Promise.all([
+        api.get(`/items/${itemId}`),
+        api.get(`/items/${itemId}/bids`)
+      ]);
+      setItems(prev => prev.map(it => it.id === itemId ? itemRes.data : it));
+      setBidHistory(prev => ({ ...prev, [itemId]: Array.isArray(bidsRes.data) ? bidsRes.data : [] }));
+    } catch (error) {
+      console.error('Error refreshing item after realtime event:', error);
+    }
+  };
+
   useEffect(() => {
     const fetchItems = async () => {
       try {
-        const response = await axios.get('http://localhost:5000/api/items');
+        const response = await api.get('/items');
         setItems(response.data);
       } catch (error) {
         console.error('Error fetching items:', error);
@@ -253,8 +247,8 @@ function BiddingPage({ user, onSignOut = () => {} }) {
       try {
         const histories = {};
         for (const item of items) {
-          const response = await axios.get(`http://localhost:5000/api/items/${item.id}/bids`);
-          histories[item.id] = response.data || []; // Ensure it's always an array
+          const response = await api.get(`/items/${item.id}/bids`);
+          histories[item.id] = Array.isArray(response.data) ? response.data : [];
         }
         setBidHistory(histories);
       } catch (error) {
@@ -262,11 +256,27 @@ function BiddingPage({ user, onSignOut = () => {} }) {
       }
     };
 
+    fetchItemsRef.current = fetchItems;
     fetchItems();
     if (items.length > 0) {
       fetchBidHistory();
     }
   }, [items.length]);
+
+  // Ably Realtime: live bid + item updates. Events fire only after the
+  // place_bid() transaction commits. Refetches are idempotent, so duplicate
+  // deliveries after reconnects are harmless.
+  useEffect(() => {
+    const handle = ({ data }) => {
+      const itemId = data?.itemId;
+      if (itemId) refreshItem(itemId);
+      else fetchItemsRef.current?.();
+    };
+    const offFeed = onMarketplaceEvent(handle);
+    const offReconnect = onRealtimeReconnect(() => fetchItemsRef.current?.());
+    return () => { offFeed(); offReconnect(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleBidUpdate = (itemId, newBidAmount, username) => {
     setItems(prevItems => 
@@ -284,10 +294,10 @@ function BiddingPage({ user, onSignOut = () => {} }) {
     // Refresh bid history for the specific item
     const fetchItemBidHistory = async () => {
       try {
-        const response = await axios.get(`http://localhost:5000/api/items/${itemId}/bids`);
+        const response = await api.get(`/items/${itemId}/bids`);
         setBidHistory(prevHistory => ({
           ...prevHistory,
-          [itemId]: response.data || [] // Ensure it's always an array
+          [itemId]: Array.isArray(response.data) ? response.data : []
         }));
       } catch (error) {
         console.error('Error refreshing bid history:', error);

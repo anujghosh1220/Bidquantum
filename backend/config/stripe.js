@@ -1,12 +1,21 @@
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+// Lazy-init: don't crash the API at boot when Stripe isn't configured.
+let stripe = null;
+const getStripe = () => {
+  if (!stripe) {
+    const key = process.env.STRIPE_SECRET_KEY;
+    if (!key) throw new Error('STRIPE_SECRET_KEY is not configured');
+    stripe = require('stripe')(key);
+  }
+  return stripe;
+};
 
 class StripeService {
-  constructor() {
-    this.stripe = stripe;
+  get stripe() {
+    return getStripe();
   }
 
   // Create a payment intent for bidding
-  async createPaymentIntent(amount, itemId, userId) {
+  async createPaymentIntent(amount, itemId, userId, paymentType = 'auction_bid') {
     try {
       const paymentIntent = await this.stripe.paymentIntents.create({
         amount: Math.round(amount * 100), // Convert to cents
@@ -14,7 +23,7 @@ class StripeService {
         metadata: {
           itemId: itemId.toString(),
           userId: userId.toString(),
-          type: 'auction_bid'
+          type: paymentType || 'auction_bid'
         },
         automatic_payment_methods: {
           enabled: true,
@@ -216,3 +225,4 @@ class StripeService {
 }
 
 module.exports = new StripeService();
+module.exports.getStripeClient = getStripe; // raw Stripe client (webhook verification)

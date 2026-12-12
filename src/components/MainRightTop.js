@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import api from '../lib/api';
 
 function MainRightTop() {
     const [stats, setStats] = useState({
@@ -16,7 +16,7 @@ function MainRightTop() {
 
     const fetchStatistics = async () => {
         try {
-            const response = await axios.get('http://localhost:5000/api/statistics');
+            const response = await api.get('/statistics');
             setStats(response.data);
         } catch (error) {
             console.error('Error fetching statistics:', error);

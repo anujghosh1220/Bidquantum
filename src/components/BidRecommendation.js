@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import api from '../lib/api';
 import './BidRecommendation.css';
 
 function BidRecommendation({ user, itemId, currentBid, predictedStartingPrice }) {
@@ -15,8 +15,8 @@ function BidRecommendation({ user, itemId, currentBid, predictedStartingPrice })
     const fetchRecommendation = async () => {
         setLoading(true);
         try {
-            const response = await axios.get(
-                `http://localhost:5000/api/analytics/recommendation/${user.id}/${itemId}`
+            const response = await api.get(
+                `/analytics/recommendation/${user.id}/${itemId}`
             );
             setRecommendation(response.data);
         } catch (error) {
@@ -39,7 +39,7 @@ function BidRecommendation({ user, itemId, currentBid, predictedStartingPrice })
     return (
         <div className="bid-recommendation">
             <div className="recommendation-header">
-                <h4>🧠 Intelligent Bid Recommendation</h4>
+                <h4>Bid intelligence</h4>
                 <div className="confidence-badge">
                     Confidence: {confidence}%
                 </div>

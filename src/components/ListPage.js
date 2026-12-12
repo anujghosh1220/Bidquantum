@@ -2,28 +2,24 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import TopContainer from './TopContainer';
 import Menu from './Menu';
-import axios from 'axios';
+import api from '../lib/api';
 import './ListPage.css';
 
-function ListPage() {
+function ListPage({ user: userProp }) {
   const [items, setItems] = useState([]);
   const [bids, setBids] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(userProp || null);
   const navigate = useNavigate();
 
   useEffect(() => {
-    // Fetch user profile
+    // Fetch user profile when not provided via props
     const fetchUserProfile = async () => {
+      if (userProp) { setUser(userProp); return; }
       try {
-        const token = localStorage.getItem('token');
-        if (token) {
-          const response = await axios.get('http://localhost:5000/api/user/profile', {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          setUser(response.data);
-        }
+        const response = await api.get('/auth/me');
+        setUser(response.data);
       } catch (err) {
         console.error('Error fetching user profile:', err);
       }
@@ -32,26 +28,20 @@ function ListPage() {
     // Fetch items and their bids
     const fetchItemsAndBids = async () => {
       try {
-        // Fetch items
-        const itemsResponse = await axios.get('http://localhost:5000/api/items');
+        const itemsResponse = await api.get('/items');
         const fetchedItems = itemsResponse.data;
         setItems(fetchedItems);
 
-        // Fetch bids for each item
-        const bidPromises = fetchedItems.map(item => 
-          axios.get(`http://localhost:5000/api/items/${item._id}/bids`)
+        const bidPromises = fetchedItems.map(item =>
+          api.get(`/items/${item.id}/bids`)
         );
 
         const bidResponses = await Promise.all(bidPromises);
         const bidMap = {};
-        
+
         bidResponses.forEach((response, index) => {
-          const itemId = fetchedItems[index]._id;
-          const itemBids = response.data.bids || [];
-          
-          // Log bids for debugging
-          console.log(`Bids for item ${itemId}:`, itemBids);
-          
+          const itemId = fetchedItems[index].id;
+          const itemBids = Array.isArray(response.data) ? response.data : [];
           bidMap[itemId] = itemBids;
         });
 
@@ -66,7 +56,7 @@ function ListPage() {
 
     fetchUserProfile();
     fetchItemsAndBids();
-  }, []);
+  }, [userProp]);
 
   const handleItemClick = (itemId) => {
     navigate(`/item/${itemId}`);
@@ -77,17 +67,14 @@ function ListPage() {
   };
 
   const handleSignOut = () => {
-    localStorage.removeItem('token');
-    setUser(null);
     navigate('/signin');
   };
 
   const handlePayNow = (itemId, bidAmount) => {
-    navigate('/payments', { 
-      state: { 
+    navigate('/payments', {
+      state: {
         itemId,
         amount: bidAmount,
-        // Add any other data you want to pass to the payments page
       }
     });
   };
@@ -98,15 +85,15 @@ function ListPage() {
   return (
     <div className="list-page">
       <TopContainer user={user} onSignOut={handleSignOut} />
-      <Menu />
-      
+      <Menu user={user} onSignOut={handleSignOut} />
+
       {/* User Profile Section */}
       {user && (
         <div className="user-profile-section">
           <div className="user-profile-container" onClick={handleProfileClick}>
-            <img 
-              src={user.profilePhoto ? `http://localhost:5000/${user.profilePhoto}` : 'https://via.placeholder.com/50'}
-              alt="Profile" 
+            <img
+              src={user.profilePicture || user.profilePhoto || 'https://via.placeholder.com/50'}
+              alt="Profile"
               className="user-profile-photo"
             />
             <div className="user-profile-info">
@@ -119,16 +106,15 @@ function ListPage() {
 
       <div className="items-bid-tables-container">
         {items.map((item) => {
-          // Find the highest bid
-          const itemBids = bids[item._id] || [];
-          const highestBid = itemBids.length > 0 
+          const itemBids = bids[item.id] || [];
+          const highestBid = itemBids.length > 0
             ? itemBids.reduce((max, bid) => bid.bidAmount > max.bidAmount ? bid : max, itemBids[0])
             : null;
 
           return (
-            <div key={item._id} className="item-bid-table-wrapper">
+            <div key={item.id} className="item-bid-table-wrapper">
               <h3>{item.title}</h3>
-              
+
               {/* Winner Section */}
               {highestBid && (
                 <div className="winner-section">
@@ -146,10 +132,10 @@ function ListPage() {
                         <td>{highestBid.username}</td>
                         <td>${Math.ceil(highestBid.bidAmount)}</td>
                         <td>
-                          <button 
-                            onClick={() => handlePayNow(item._id, highestBid.bidAmount)}
-                            className="pay-button" 
-                            style={{ 
+                          <button
+                            onClick={() => handlePayNow(item.id, highestBid.bidAmount)}
+                            className="pay-button"
+                            style={{
                               padding: '5px 15px',
                               backgroundColor: '#4CAF50',
                               color: 'white',
@@ -171,7 +157,7 @@ function ListPage() {
                   </table>
                 </div>
               )}
-              
+
               {/* All Bids Section */}
               <table className="item-bid-table">
                 <thead>

@@ -4,7 +4,7 @@ import TopContainer from '../components/TopContainer';
 import './Gallery.css';
 import { BsFillHeartFill } from "react-icons/bs";
 import { Link } from 'react-router-dom';
-import axios from 'axios';
+import api from '../lib/api';
 
 // GalleryCardMain component
 function GalleryCardMain({id, imgSrc, title, hearts, currentBid, previousBid, startingPrice, listDate, productDetails, sellerName, itemDetail, onDelete, user, predictedStartingPrice}) {
@@ -19,17 +19,11 @@ function GalleryCardMain({id, imgSrc, title, hearts, currentBid, previousBid, st
     e.preventDefault();
     if (window.confirm('Are you sure you want to delete this item?')) {
       try {
-        const response = await fetch(`http://localhost:5000/api/items/${id}`, {
-          method: 'DELETE'
-        });
-        
-        if (response.ok) {
-          onDelete(id);
-        } else {
-          console.error('Failed to delete item');
-        }
+        await api.delete(`/items/${id}`);
+        onDelete(id);
       } catch (error) {
         console.error('Error deleting item:', error);
+        alert(error.message || 'Failed to delete item');
       }
     }
   };
@@ -84,7 +78,7 @@ function Gallery({ user }) {
 
   const fetchItems = async () => {
     try {
-      const response = await axios.get('http://localhost:5000/api/items');
+      const response = await api.get('/items');
       setItems(response.data);
     } catch (error) {
       console.error('Error fetching items:', error);
@@ -92,13 +86,7 @@ function Gallery({ user }) {
   };
 
   const handleDelete = async (id) => {
-    try {
-      await axios.delete(`http://localhost:5000/api/items/${id}`);
-      // Update the items state by filtering out the deleted item
-      setItems(prevItems => prevItems.filter(item => item.id !== id));
-    } catch (error) {
-      console.error('Error deleting item:', error);
-    }
+    setItems(prevItems => prevItems.filter(item => item.id !== id));
   };
 
   return (
