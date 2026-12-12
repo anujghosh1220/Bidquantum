@@ -4,8 +4,15 @@ const { Pool } = require('pg');
 // Connection string comes from SUPABASE_DB_URL (pooler) or SUPABASE_DB_URL_DIRECT (direct).
 // Never expose this to the frontend — server side only.
 
-const connectionString = process.env.SUPABASE_DB_URL ||
-                         process.env.SUPABASE_DB_URL_DIRECT;
+// Connection-string selection:
+//   - Default (API/serverless): SUPABASE_DB_URL (transaction pooler, :6543).
+//   - Long-lived processes (worker, migrations): set SUPABASE_DB_PREFER_DIRECT=1
+//     to prefer SUPABASE_DB_URL_DIRECT (direct :5432 or session pooler).
+// Fallback keeps a single variable working in either role.
+const preferDirect = /^(1|true|yes)$/i.test(process.env.SUPABASE_DB_PREFER_DIRECT || '');
+const connectionString = preferDirect
+  ? (process.env.SUPABASE_DB_URL_DIRECT || process.env.SUPABASE_DB_URL)
+  : (process.env.SUPABASE_DB_URL || process.env.SUPABASE_DB_URL_DIRECT);
 
 let pool = null;
 

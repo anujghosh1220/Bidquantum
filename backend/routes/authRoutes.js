@@ -4,6 +4,7 @@ const { verifyToken } = require('../middleware/auth');
 const User = require('../models/User');
 const { hashPassword, verifyPassword, signToken, isConfigured } = require('../lib/auth');
 const { BUCKETS, validateFile, objectName, uploadBuffer } = require('../lib/storage');
+const { rateLimit } = require('../lib/rateLimit');
 
 const router = express.Router();
 
@@ -16,7 +17,7 @@ const authConfigError = (res) =>
   res.status(500).json({ message: 'Authentication is not configured' });
 
 // POST /api/auth/register — create account, returns JWT + profile.
-router.post('/register', async (req, res) => {
+router.post('/register', rateLimit({ windowMs: 60 * 60 * 1000, max: 30 }), async (req, res) => {
   try {
     if (!isConfigured()) return authConfigError(res);
     const { username, email, password, city, phone } = req.body || {};
@@ -69,7 +70,7 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/login — verify credentials, returns JWT + profile.
-router.post('/login', async (req, res) => {
+router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }), async (req, res) => {
   try {
     if (!isConfigured()) return authConfigError(res);
     const { email, password } = req.body || {};

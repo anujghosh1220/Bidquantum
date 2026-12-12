@@ -1,10 +1,11 @@
 import axios from 'axios';
 import { getToken, clearToken } from './auth';
 
-// Base URL for the Express API. In production on Vercel this is the same
-// origin (rewrites route /api/* to the serverless function), so '' works.
-// Locally it points at the Express dev server.
-export const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+// Base URL for the Express API. Empty string means same-origin: locally the
+// CRA dev server proxies /api and /uploads to the backend (src/setupProxy.js),
+// and on Vercel vercel.json rewrites /api/* to the serverless function.
+// Set REACT_APP_API_URL only when the frontend and API live on different origins.
+export const API_BASE_URL = (process.env.REACT_APP_API_URL || '').trim();
 
 const api = axios.create({
   baseURL: `${API_BASE_URL}/api`,

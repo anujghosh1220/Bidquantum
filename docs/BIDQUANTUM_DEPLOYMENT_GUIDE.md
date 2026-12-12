@@ -46,14 +46,13 @@ Background Worker (Persistent Host)
 
 1. Push code to GitHub
 2. Import project in Vercel
-3. Configure build settings:
+3. Configure build settings (already encoded in `vercel.json`):
    - **Build Command:** `npm run build`
    - **Output Directory:** `build`
-   - **Install Command:** `npm install --legacy-peer-deps && cd backend && npm install`
-4. Set environment variables:
-   ```
-   REACT_APP_API_URL=https://your-app.vercel.app
-   ```
+   - **Install Command:** `npm install --legacy-peer-deps && cd backend && npm install --omit=dev`
+4. Environment variables:
+   - `REACT_APP_ABLY_KEY` — Ably **public** key (optional; realtime degrades gracefully without it)
+   - Leave `REACT_APP_API_URL` **unset** — the frontend uses same-origin `/api/*`, which `vercel.json` rewrites to the serverless function, and `src/setupProxy.js` proxies in local dev.
 5. Deploy
 
 ### 2. Backend API Deployment (Vercel Serverless)
@@ -62,19 +61,36 @@ The backend is automatically deployed as a serverless function via `api/index.js
 
 Set environment variables in Vercel:
 ```
-SUPABASE_DB_URL=postgresql://...pooler...:6543/postgres
+SUPABASE_DB_URL=postgresql://...pooler...:6543/postgres?sslmode=require
 JWT_SECRET=your-secret-key
 JWT_TTL=7d
 ABLY_API_KEY=your-ably-key
 CRON_SECRET=your-cron-secret
 CORS_ORIGINS=https://your-app.vercel.app
 PG_POOL_MAX=5
-BLOB_READ_WRITE_TOKEN=your-blob-token  # if using Vercel Blob
+BLOB_READ_WRITE_TOKEN=your-blob-token   # REQUIRED for image/doc uploads
 ```
+
+Notes:
+- `SUPABASE_DB_URL` must be the **transaction pooler** string (port 6543). `node-postgres` uses unnamed statements, which transaction-mode pooling supports — no extra driver flags needed. `sslmode=require` is honored from the URL.
+- `BLOB_READ_WRITE_TOKEN` is required for production uploads. Without it, `backend/lib/storage.js` falls back to ephemeral local disk — uploaded images would be lost on cold starts.
+- Vercel caps request bodies at ~4.5 MB, so the effective upload limit is ~4.5 MB even though multer allows 10 MB.
+- `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` are legacy-only (offline cash orders); leave unset.
+- Rate limiting on `/api/auth/*` activates automatically (`NODE_ENV=production` on Vercel).
 
 ### 3. Background Worker Deployment (Persistent Host)
 
 The worker MUST run on a persistent host (not Vercel serverless).
+
+Recommended worker environment:
+```
+SUPABASE_DB_URL=<any valid Supabase URL — fallback>
+SUPABASE_DB_URL_DIRECT=<direct db.<ref>.supabase.co:5432 OR session pooler :5432>
+SUPABASE_DB_PREFER_DIRECT=1
+ABLY_API_KEY=<same server key as the API>
+AUCTION_WORKER_INTERVAL_MS=15000
+```
+`SUPABASE_DB_PREFER_DIRECT=1` makes `backend/config/db.js` use the direct/session connection — correct for a long-lived process. Do NOT point the worker at the transaction pooler (:6543) for its primary connection.
 
 **Option A: Railway**
 ```bash
@@ -87,6 +103,7 @@ railway init
 # Set environment variables
 railway variables set SUPABASE_DB_URL=...
 railway variables set SUPABASE_DB_URL_DIRECT=...
+railway variables set SUPABASE_DB_PREFER_DIRECT=1
 railway variables set ABLY_API_KEY=...
 
 # Deploy
@@ -139,9 +156,9 @@ Vercel Cron is configured in `vercel.json`:
 }
 ```
 
-This runs every minute to close due auctions. The endpoint is protected by `CRON_SECRET`.
+This runs every minute to close due auctions. The endpoint is protected by `CRON_SECRET` (Vercel Cron sends `Authorization: Bearer $CRON_SECRET` automatically when the env var exists).
 
-**Alternative:** If using a persistent worker, the worker handles this automatically every 15 seconds.
+**Plan note:** minute-level cron schedules require a Vercel Pro plan — Hobby accounts are limited to daily precision. The persistent worker (15s tick) is the primary scheduler regardless; cron is a backup path. Both call the same `close_due_auctions()` DB function, which locks rows (`FOR UPDATE SKIP LOCKED`) and is idempotent — duplicate invocations cannot double-close an auction or create duplicate orders.
 
 ## Database Migration
 
@@ -213,7 +230,8 @@ npm run worker -- --once
 - Check Ably API key is valid
 
 ### Frontend Can't Connect to API
-- Verify `REACT_APP_API_URL` is set correctly
+- Verify `REACT_APP_API_URL` is **unset** on Vercel (same-origin `/api/*` rewrites) — setting it to the app URL is unnecessary and setting it wrong breaks API calls
+- Locally, `src/setupProxy.js` proxies `/api` and `/uploads` to `localhost:5000` — make sure the backend is running
 - Check CORS settings in backend
 - Verify API is deployed and accessible
 

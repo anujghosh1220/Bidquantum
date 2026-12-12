@@ -26,7 +26,7 @@ const PAGES = {
           <li>Create a free account and verify your identity.</li>
           <li>Browse live auctions or save pieces to your watchlist.</li>
           <li>Place bids in real time — the current price and bid history update instantly.</li>
-          <li>Win an auction and complete payment securely through Stripe.</li>
+          <li>Win an auction and arrange payment — cash on collection or cash on delivery.</li>
         </ol>
         <h2>For sellers</h2>
         <ol style={{ color: 'var(--bq-muted)', lineHeight: 1.8, paddingLeft: 22 }}>
@@ -66,7 +66,7 @@ const PAGES = {
         <h2>Payments</h2>
         <ul>
           <li>Winning bidders must complete payment within the stated window.</li>
-          <li>Payments are processed securely via Stripe.</li>
+          <li>Payments are made offline in cash on collection or cash on delivery, as arranged with the seller.</li>
           <li>Failure to pay may result in account suspension.</li>
         </ul>
         <h2>Prohibited items</h2>
@@ -78,7 +78,7 @@ const PAGES = {
     title: 'Privacy Policy',
     body: (
       <>
-        <p>BidQuantum collects only the data needed to run the marketplace: account details, listing information, bid history and payment metadata (processed by Stripe — we never store card numbers).</p>
+        <p>BidQuantum collects only the data needed to run the marketplace: account details, listing information, bid history and order records. Payments are handled offline between buyer and seller — we never store card numbers.</p>
         <h2>What we store</h2>
         <ul>
           <li>Account profile: username, email, city, phone.</li>
